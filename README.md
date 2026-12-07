@@ -26,29 +26,10 @@ One-time setup on the server (Ubuntu or Debian, as a user called `deploy`):
    chmod 600 /opt/english_learn/.env
    ```
 3. Install the service from `deploy/english-tutor.service` (instructions are at the top of that file).
-4. Let the deploy user restart it without a password:
-   ```bash
-   echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart english-tutor' | sudo tee /etc/sudoers.d/english-tutor
-   ```
-5. Point your domain at the server, put it in `deploy/Caddyfile`, copy that to `/etc/caddy/Caddyfile`, and run `sudo systemctl reload caddy`.
-
-The service will not start until the first deploy has copied the app over.
+4. Point your domain at the server, put it in `deploy/Caddyfile`, copy that to `/etc/caddy/Caddyfile`, and run `sudo systemctl reload caddy`.
 
 ## Automatic deploys
 
-Every push to `main` runs `.github/workflows/deploy.yml`, which copies the app to the server, installs dependencies, restarts the service, and checks that it answers.
+Every push to `main` fires a GitHub webhook (**Settings → Webhooks**) that tells the server to pull the new version and restart the app. There are no deploy secrets in this repository.
 
-Add these under **Settings → Secrets and variables → Actions**:
-
-| Secret | Value |
-|---|---|
-| `VPS_HOST` | Server IP or hostname |
-| `VPS_USER` | SSH user, for example `deploy` |
-| `VPS_SSH_KEY` | Private key whose public half is in that user's `~/.ssh/authorized_keys` |
-| `VPS_PORT` | Optional, defaults to `22` |
-| `VPS_PATH` | Optional, defaults to `/opt/english_learn` |
-| `VPS_KNOWN_HOSTS` | Optional, output of `ssh-keyscan your-host`, to pin the server's identity |
-
-Until the first three are set, the workflow checks the code and skips the deploy.
-
-To make a deploy key: `ssh-keygen -t ed25519 -f deploy_key -N ""`, append `deploy_key.pub` to `~/.ssh/authorized_keys` on the server, and paste the contents of `deploy_key` into `VPS_SSH_KEY`.
+GitHub Actions runs a quick check of the code on each push (`.github/workflows/ci.yml`). It does not deploy and does not block the webhook.
