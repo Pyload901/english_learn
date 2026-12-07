@@ -1,0 +1,90 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+      VPS_PATH: ${{ secrets.VPS_PATH || '/opt/english_learn' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the app
+        run: |
+          npm ci
+          npm run check
+
+      - name: Is the server configured?
+        id: cfg
+        run: |
+          if [ -n "$VPS_HOST" ] && [ -n "$VPS_USER" ] && [ -n "${{ secrets.VPS_SSH_KEY != '' && 'yes' || '' }}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Deploy skipped: set the VPS_HOST, VPS_USER and VPS_SSH_KEY repository secrets."
+          fi
+
+      - name: Set up SSH
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          # Pin the server's host key with VPS_KNOWN_HOSTS; otherwise trust what it presents now.
+          if [ -n "$VPS_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+
+      - name: Upload files
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          # .env lives only on the server and is never touched by a deploy.
+          tar -cz index.html server.js package.json package-lock.json \
+            | ssh -i ~/.ssh/id_deploy -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+                "mkdir -p '$VPS_PATH' && tar -xz -C '$VPS_PATH'"
+
+      - name: Install and restart
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "VPS_PATH='$VPS_PATH' bash -se" <<'REMOTE'
+          set -euo pipefail
+          cd "$VPS_PATH"
+          npm ci --omit=dev --no-audit --no-fund
+          if [ "$(id -u)" = 0 ]; then
+            systemctl restart english-tutor
+          else
+            sudo -n systemctl restart english-tutor
+          fi
+          # 200 = open, 401 = password protected. Both mean the app is up.
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
+            if [ "$code" = 200 ] || [ "$code" = 401 ]; then echo "App is up (HTTP $code)"; exit 0; fi
+            sleep 1
+          done
+          echo "App did not come up after restart (last HTTP code: $code)" >&2
+          systemctl status english-tutor --no-pager || true
+          exit 1
+          REMOTE
