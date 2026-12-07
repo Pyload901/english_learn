@@ -227,6 +227,20 @@ function toBase64(arrayBuffer) {
 const micSel = $('mic'), levelEl = $('level');
 let lastSoundAt = 0, micLabel = '';
 
+// Streaming audio costs tokens even when nobody is talking, so only speech is
+// sent, and a session left alone is closed.
+const SPEECH_LEVEL = 0.01;       // peak level that counts as sound
+const HANGOVER_MS = 1500;        // keep sending this long after the last sound
+const IDLE_STOP_MS = 5 * 60000;  // end the session after this long without activity
+let lastLoudAt = 0, lastActivityAt = 0, sending = false;
+const preroll = [];              // last chunks before speech, so word starts are not cut
+
+function sendAudio(buffer) {
+  ws.send(JSON.stringify({
+    realtimeInput: { audio: { data: toBase64(buffer), mimeType: 'audio/pcm;rate=16000' } },
+  }));
+}
+
 // Opens the chosen microphone and feeds it to the capture worklet.
 async function openMic() {
   const wanted = micSel.value || localStorage.getItem('micId') || '';
@@ -282,10 +296,26 @@ async function startMic() {
         setStatus('Listening — speak whenever you like.');
       }
     }
-    if (!ready || muted || ws?.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({
-      realtimeInput: { audio: { data: toBase64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
-    }));
+    const now = Date.now();
+    if (level > SPEECH_LEVEL && !muted) lastLoudAt = lastActivityAt = now;
+    if (active && ready && now - lastActivityAt > IDLE_STOP_MS) {
+      return stop('Session ended after 5 minutes of silence, to save credits. Press “Start talking” to continue.');
+    }
+    if (!ready || muted || ws?.readyState !== WebSocket.OPEN) { sending = false; preroll.length = 0; return; }
+    if (now - lastLoudAt < HANGOVER_MS) {
+      if (!sending) {
+        sending = true;
+        for (const chunk of preroll.splice(0)) sendAudio(chunk);
+      }
+      sendAudio(ev.data);
+    } else {
+      if (sending) {
+        sending = false;
+        ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+      }
+      preroll.push(ev.data);
+      if (preroll.length > 3) preroll.shift();
+    }
   };
   micSource.connect(micNode);
 }
@@ -352,7 +382,9 @@ async function connect() {
         systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}` }] },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        contextWindowCompression: { slidingWindow: {} },
+        // Every turn is billed for the whole conversation so far, so keep that
+        // history small: past ~50k tokens the oldest part is dropped.
+        contextWindowCompression: { triggerTokens: 50000, slidingWindow: { targetTokens: 25000 } },
         sessionResumption: resuming ? { handle: resumeHandle } : {},
       },
     }));
@@ -381,7 +413,7 @@ async function connect() {
     if (sc.inputTranscription?.text) appendText('me', sc.inputTranscription.text);
     if (sc.outputTranscription?.text) appendText('tutor', sc.outputTranscription.text);
     for (const part of sc.modelTurn?.parts || []) {
-      if (part.inlineData?.data) playChunk(part.inlineData.data);
+      if (part.inlineData?.data) { playChunk(part.inlineData.data); lastActivityAt = Date.now(); }
     }
     if (sc.interrupted) stopPlayback();
     if (sc.interrupted || sc.turnComplete) {
@@ -421,6 +453,10 @@ async function start() {
   bubble = null;
   usage.input = usage.output = 0;
   showUsage();
+  lastActivityAt = Date.now();
+  lastLoudAt = 0;
+  sending = false;
+  preroll.length = 0;
   talkBtn.disabled = true;
   setStatus('Starting…');
   try {
