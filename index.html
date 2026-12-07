@@ -382,9 +382,9 @@ async function connect() {
         systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}` }] },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        // Every turn is billed for the whole conversation so far, so keep that
-        // history small: past ~50k tokens the oldest part is dropped.
-        contextWindowCompression: { triggerTokens: 50000, slidingWindow: { targetTokens: 25000 } },
+        // No cap of our own: history is only trimmed when the model's context
+        // window is nearly full, which also lets sessions run past 15 minutes.
+        contextWindowCompression: { slidingWindow: {} },
         sessionResumption: resuming ? { handle: resumeHandle } : {},
       },
     }));
