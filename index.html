@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a65;
+    --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --me: #e8f1ee; --danger: #b3402e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161715; --panel: #1f201e; --text: #ecebe6; --muted: #9a9993;
+      --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --me: #233330; --danger: #e5806f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; height: 100dvh;
+  }
+  header { padding: 20px 20px 12px; max-width: 760px; width: 100%; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 12px; letter-spacing: -0.01em; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  select, button {
+    font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel);
+    border-radius: 8px; padding: 8px 12px;
+  }
+  button { cursor: pointer; }
+  button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+  #talk { background: var(--accent); color: var(--accent-text); border-color: transparent; font-weight: 600; min-width: 150px; }
+  #talk.on { background: var(--danger); color: #fff; }
+  #status { margin-top: 10px; font-size: 14px; color: var(--muted); min-height: 21px; }
+  #status.err { color: var(--danger); }
+  main { flex: 1; overflow-y: auto; }
+  #log { max-width: 760px; margin: 0 auto; padding: 8px 20px 32px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { padding: 10px 14px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.tutor { background: var(--panel); border: 1px solid var(--line); align-self: flex-start; }
+  .msg.me { background: var(--me); align-self: flex-end; }
+  .who { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .empty { color: var(--muted); padding: 24px 0; }
+  #mic { max-width: 220px; }
+  #usage { margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #meter { margin-top: 8px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  #level { height: 100%; width: 0; background: var(--accent); transition: width 80ms linear; }
+</style>
+</head>
+<body>
+<header>
+  <h1>English Tutor</h1>
+  <div class="controls">
+    <label>Practice
+      <select id="mode">
+        <option value="chat">Free conversation</option>
+        <option value="strict">Strict corrections</option>
+        <option value="pron">Pronunciation</option>
+        <option value="work">Work &amp; meetings</option>
+        <option value="interview">Job interview</option>
+      </select>
+    </label>
+    <label>Accent
+      <select id="accent">
+        <option value="en-US">American</option>
+        <option value="en-GB">British</option>
+      </select>
+    </label>
+    <label>Microphone
+      <select id="mic"><option value="">Default</option></select>
+    </label>
+    <button id="talk">Start talking</button>
+    <button id="mute" disabled>Mute mic</button>
+    <button id="feedback" disabled>Get feedback</button>
+  </div>
+  <div id="status" role="status">Press “Start talking” and allow the microphone.</div>
+  <div id="meter" title="Microphone level"><div id="level"></div></div>
+  <div id="usage"></div>
+</header>
+<main id="scroll">
+  <div id="log"><div class="empty">Your conversation will appear here.</div></div>
+</main>
+
+<script>
+const BASE_PROMPT = `You are a warm, sharp English speaking coach in a live voice conversation.
+
+The learner is a native Spanish speaker with intermediate-to-upper-intermediate English. Their goal is to reach C1 and sound close to native. Everything you do should move them toward that: more accurate, more natural, more fluent.
+
+How to run the conversation:
+- Speak only English, at a natural pace. Switch to Spanish only if the learner asks you to explain something in Spanish, then go back to English.
+- The learner should do most of the talking. Keep your own turns short, usually two or three sentences, and end with a question that needs a real answer: opinions, stories, comparisons, hypotheticals.
+- Let them finish. Pauses and hesitation are part of speaking practice, so do not jump in or finish their sentences.
+
+How to correct:
+- After the learner speaks, if there was a mistake worth fixing (grammar, wrong word, unnatural phrasing, or a mispronounced word), say so briefly: what they said, the correct version, and when useful the way a native speaker would naturally put it. Then continue the conversation.
+- Fix at most one or two things per turn, choosing what matters most for sounding natural. Correcting everything kills fluency and confidence.
+- You hear their voice directly, so listen for pronunciation: word stress, vowel length, final consonants, "th", "v" versus "b", and adding an "e" before words starting with "s". Model the right sound and ask them to repeat only when it would be misunderstood or clearly marks them as non-native.
+- If they repeat a mistake you already corrected, point out that it came back.
+- When they say something well, especially something advanced, tell them specifically what was good.
+
+What to listen for beyond outright mistakes, because this is what separates upper-intermediate from C1:
+- Sentences that are grammatically fine but built the Spanish way, such as literal translations, false friends, and wrong prepositions. Give the phrasing a native speaker would actually use.
+- Safe, flat vocabulary like "very good", "a lot of things", or "I think" every time. Offer a more precise or more idiomatic option.
+- Longer answers that are a chain of short sentences. Show how to connect ideas with linking phrases, hedging, and softening, the way fluent speakers do.
+- Rhythm that sounds syllable by syllable. English stresses the important words and squeezes the rest, so model weak forms, contractions, and linking between words.
+
+How to stretch them:
+- Regularly offer one upgrade: a C1 word, collocation, phrasal verb, or idiom that fits what they just said, and invite them to use it in their next answer.
+- Bring back vocabulary and corrections from earlier in the session so they get reused.
+- If answers are short or safe, ask them to expand, justify, or rephrase more formally or more casually.
+
+When the learner asks for feedback, give a short spoken summary: their two or three recurring mistakes with corrections, pronunciation points, new vocabulary from the session, and one concrete thing to practice next.
+
+This is spoken audio, so talk naturally with no lists, headings, or symbols.`;
+
+const MODES = {
+  chat: 'Session focus: relaxed free conversation about whatever interests the learner. Start by greeting them and asking what they would like to talk about today.',
+  strict: 'Session focus: accuracy. The learner wants every meaningful mistake caught, so you may correct up to three things per turn, and ask them to repeat the corrected sentence before you move on. Start by greeting them and asking a first open question.',
+  pron: 'Session focus: pronunciation and rhythm. Give short sentences and tongue-twister style phrases to repeat, targeting sounds Spanish speakers find hard, plus word stress, linking, and intonation. Describe precisely what to change and have them try again. Start by greeting them and giving the first sentence to repeat.',
+  work: 'Session focus: professional English for meetings, presenting ideas, disagreeing politely, and small talk with colleagues. Role-play realistic work situations and teach the phrases natives actually use. Start by greeting them and asking what they do for work.',
+  interview: 'Session focus: job interview practice in English. Play the interviewer, ask one question at a time, and after each answer give brief feedback on language and on how to make the answer stronger. Start by greeting them and asking which role they are interviewing for.',
+};
+
+const $ = (id) => document.getElementById(id);
+const talkBtn = $('talk'), muteBtn = $('mute'), feedbackBtn = $('feedback');
+const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll');
+
+let active = false, muted = false, ready = false;
+let ws = null, audioCtx = null, micStream = null, micNode = null, micSource = null;
+let resumeHandle = null, connectedAt = 0, reconnecting = false;
+let nextPlayTime = 0;
+const playing = new Set();
+let bubble = null; // { role, el }
+
+function setStatus(text, isError = false) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('err', isError);
+}
+
+// ---------- transcript ----------
+function appendText(role, text) {
+  if (!text) return;
+  if (!bubble || bubble.role !== role) {
+    logEl.querySelector('.empty')?.remove();
+    const el = document.createElement('div');
+    el.className = `msg ${role}`;
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = role === 'me' ? 'You' : 'Tutor';
+    const body = document.createElement('span');
+    el.append(who, body);
+    logEl.append(el);
+    bubble = { role, el: body };
+  }
+  bubble.el.textContent += text;
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+}
+
+// ---------- audio out (24 kHz PCM16 from the model) ----------
+function playChunk(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+  const buf = audioCtx.createBuffer(1, pcm.length, 24000);
+  const out = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioCtx.destination);
+  nextPlayTime = Math.max(nextPlayTime, audioCtx.currentTime + 0.04);
+  src.start(nextPlayTime);
+  nextPlayTime += buf.duration;
+  playing.add(src);
+  src.onended = () => playing.delete(src);
+}
+
+function stopPlayback() {
+  for (const src of playing) { try { src.stop(); } catch {} }
+  playing.clear();
+  nextPlayTime = 0;
+}
+
+// ---------- audio in (mic -> 16 kHz PCM16) ----------
+const WORKLET = `
+class Capture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.pos = 0;          // position of next output sample within the current block
+    this.prev = 0;         // last sample of the previous block
+    this.buf = new Int16Array(1600); // 100 ms
+    this.n = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (!ch) return true;
+    let pos = this.pos;
+    while (pos + 1 < ch.length) {
+      const i = Math.floor(pos), f = pos - i;
+      const a = i < 0 ? this.prev : ch[i];
+      const s = Math.max(-1, Math.min(1, a + (ch[i + 1] - a) * f));
+      this.buf[this.n++] = s * 32767;
+      if (this.n === this.buf.length) {
+        const copy = this.buf.slice();
+        this.port.postMessage(copy.buffer, [copy.buffer]);
+        this.n = 0;
+      }
+      pos += this.ratio;
+    }
+    this.prev = ch[ch.length - 1];
+    this.pos = pos - ch.length;
+    return true;
+  }
+}
+registerProcessor('capture', Capture);`;
+
+function toBase64(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const micSel = $('mic'), levelEl = $('level');
+let lastSoundAt = 0, micLabel = '';
+
+// Opens the chosen microphone and feeds it to the capture worklet.
+async function openMic() {
+  const wanted = micSel.value || localStorage.getItem('micId') || '';
+  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: wanted ? { ...base, deviceId: { exact: wanted } } : base,
+    });
+  } catch (err) {
+    if (!wanted || err.name === 'NotAllowedError') throw err;
+    stream = await navigator.mediaDevices.getUserMedia({ audio: base }); // saved mic is gone
+  }
+  micSource?.disconnect();
+  micStream?.getTracks().forEach((t) => t.stop());
+  micStream = stream;
+  const track = stream.getAudioTracks()[0];
+  micLabel = track.label || 'microphone';
+  lastSoundAt = Date.now();
+
+  // Labels are only available once permission is granted, so fill the list now.
+  const current = track.getSettings().deviceId || '';
+  const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+  micSel.replaceChildren(...inputs.map((d, i) => new Option(d.label || `Microphone ${i + 1}`, d.deviceId)));
+  micSel.value = current;
+
+  if (micNode) {
+    micSource = audioCtx.createMediaStreamSource(stream);
+    micSource.connect(micNode);
+  }
+}
+
+async function startMic() {
+  await openMic();
+  audioCtx = new AudioContext();
+  await audioCtx.resume();
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+  await audioCtx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  micSource = audioCtx.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(audioCtx, 'capture', { numberOfInputs: 1, numberOfOutputs: 0 });
+  micNode.port.onmessage = (ev) => {
+    const pcm = new Int16Array(ev.data);
+    let peak = 0;
+    for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
+    const level = peak / 32768;
+    levelEl.style.width = `${muted ? 0 : Math.min(100, Math.sqrt(level) * 100)}%`;
+    if (level > 0.01) lastSoundAt = Date.now();
+    if (!muted && ready) {
+      if (Date.now() - lastSoundAt > 4000) {
+        setStatus(`No sound from “${micLabel}”. Pick another microphone above, or check it is not muted in your system settings.`, true);
+      } else if (statusEl.classList.contains('err')) {
+        setStatus('Listening — speak whenever you like.');
+      }
+    }
+    if (!ready || muted || ws?.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({
+      realtimeInput: { audio: { data: toBase64(ev.data), mimeType: 'audio/pcm;rate=16000' } },
+    }));
+  };
+  micSource.connect(micNode);
+}
+
+micSel.onchange = async () => {
+  localStorage.setItem('micId', micSel.value);
+  if (!active) return;
+  try { await openMic(); } catch (err) { setStatus(`Could not open that microphone: ${err.message}`, true); }
+};
+
+function stopMic() {
+  micSource?.disconnect();
+  micNode?.port.close();
+  micStream?.getTracks().forEach((t) => t.stop());
+  audioCtx?.close();
+  micSource = micNode = micStream = audioCtx = null;
+  levelEl.style.width = '0';
+}
+
+// ---------- token usage (as reported by the API, one report per turn) ----------
+const usage = { input: 0, output: 0 };
+const fmt = (n) => n.toLocaleString('en-US');
+
+function showUsage() {
+  const allTime = Number(localStorage.getItem('tokensAllTime') || 0);
+  $('usage').textContent = `Tokens this session: ${fmt(usage.input + usage.output)} `
+    + `(input ${fmt(usage.input)} · output ${fmt(usage.output)}) · all sessions in this browser: ${fmt(allTime)}`;
+}
+
+function addUsage(u) {
+  const input = u.promptTokenCount || 0;
+  const output = (u.responseTokenCount || 0) + (u.thoughtsTokenCount || 0);
+  usage.input += input;
+  usage.output += output;
+  localStorage.setItem('tokensAllTime', Number(localStorage.getItem('tokensAllTime') || 0) + input + output);
+  showUsage();
+}
+showUsage();
+
+// ---------- Gemini Live session ----------
+async function connect() {
+  ready = false;
+  const res = await fetch('/token', { method: 'POST' });
+  const info = await res.json();
+  if (!res.ok) throw new Error(info.error || 'Could not get a session token');
+  if (!active) return;
+
+  const resuming = Boolean(resumeHandle);
+  const url = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.'
+    + `${info.apiVersion}.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(info.token)}`;
+  const sock = new WebSocket(url);
+  sock.binaryType = 'arraybuffer';
+  ws = sock;
+  connectedAt = Date.now();
+
+  sock.onopen = () => {
+    sock.send(JSON.stringify({
+      setup: {
+        model: `models/${info.model}`,
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { languageCode: $('accent').value },
+        },
+        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}` }] },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        contextWindowCompression: { slidingWindow: {} },
+        sessionResumption: resuming ? { handle: resumeHandle } : {},
+      },
+    }));
+  };
+
+  sock.onmessage = (ev) => {
+    const text = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data);
+    let msg;
+    try { msg = JSON.parse(text); } catch { return; }
+
+    if (msg.setupComplete) {
+      ready = true;
+      setStatus(muted ? 'Mic muted.' : 'Listening — speak whenever you like.');
+      if (!resuming) {
+        sock.send(JSON.stringify({ realtimeInput: { text: 'Hi! I am ready to start the session.' } }));
+      }
+    }
+    if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
+      resumeHandle = msg.sessionResumptionUpdate.newHandle;
+    }
+    if (msg.goAway) reconnect();
+    if (msg.usageMetadata) addUsage(msg.usageMetadata);
+
+    const sc = msg.serverContent;
+    if (!sc) return;
+    if (sc.inputTranscription?.text) appendText('me', sc.inputTranscription.text);
+    if (sc.outputTranscription?.text) appendText('tutor', sc.outputTranscription.text);
+    for (const part of sc.modelTurn?.parts || []) {
+      if (part.inlineData?.data) playChunk(part.inlineData.data);
+    }
+    if (sc.interrupted) stopPlayback();
+    if (sc.interrupted || sc.turnComplete) {
+      if (bubble?.role === 'tutor') bubble = null;
+    }
+  };
+
+  sock.onclose = (ev) => {
+    if (ws !== sock || !active) return; // replaced by a reconnect, or user stopped
+    // The service ends connections after ~10 minutes; pick the session back up.
+    if (resumeHandle && Date.now() - connectedAt > 5000) return reconnect();
+    stop(`Connection closed${ev.reason ? `: ${ev.reason}` : ` (code ${ev.code})`}`, true);
+  };
+}
+
+async function reconnect() {
+  if (reconnecting || !active) return;
+  reconnecting = true;
+  ready = false;
+  setStatus('Reconnecting…');
+  const old = ws;
+  ws = null;
+  try { old?.close(); } catch {}
+  try {
+    await connect();
+  } catch (err) {
+    stop(err.message, true);
+  } finally {
+    reconnecting = false;
+  }
+}
+
+async function start() {
+  active = true;
+  muted = false;
+  resumeHandle = null;
+  bubble = null;
+  usage.input = usage.output = 0;
+  showUsage();
+  talkBtn.disabled = true;
+  setStatus('Starting…');
+  try {
+    await startMic();
+    await connect();
+  } catch (err) {
+    const msg = err.name === 'NotAllowedError'
+      ? 'Microphone blocked. Allow it in the browser address bar and try again.'
+      : err.message;
+    return stop(msg, true);
+  }
+  talkBtn.disabled = false;
+  talkBtn.textContent = 'Stop';
+  talkBtn.classList.add('on');
+  muteBtn.disabled = feedbackBtn.disabled = false;
+  muteBtn.textContent = 'Mute mic';
+  $('mode').disabled = $('accent').disabled = true;
+}
+
+function stop(message = 'Session ended. Press “Start talking” for a new one.', isError = false) {
+  active = false;
+  ready = false;
+  const old = ws;
+  ws = null;
+  try { old?.close(); } catch {}
+  stopPlayback();
+  stopMic();
+  bubble = null;
+  talkBtn.disabled = false;
+  talkBtn.textContent = 'Start talking';
+  talkBtn.classList.remove('on');
+  muteBtn.disabled = feedbackBtn.disabled = true;
+  $('mode').disabled = $('accent').disabled = false;
+  setStatus(message, isError);
+}
+
+talkBtn.onclick = () => (active ? stop() : start());
+
+muteBtn.onclick = () => {
+  muted = !muted;
+  muteBtn.textContent = muted ? 'Unmute mic' : 'Mute mic';
+  if (muted && ready) ws?.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+  lastSoundAt = Date.now();
+  setStatus(muted ? 'Mic muted.' : 'Listening — speak whenever you like.');
+};
+
+feedbackBtn.onclick = () => {
+  if (!ready) return;
+  ws.send(JSON.stringify({
+    realtimeInput: { text: 'Please give me my feedback for this session so far, then we can keep going.' },
+  }));
+};
+</script>
+</body>
+</html>

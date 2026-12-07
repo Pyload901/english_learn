@@ -1,0 +1,5 @@
+# Caddy gets and renews the HTTPS certificate on its own.
+# Browsers only allow microphone access over HTTPS, so this is required.
+english.example.com {
+	reverse_proxy 127.0.0.1:3000
+}
