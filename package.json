@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js"
+    "check": "node --check server.js && node --check db.js"
   },
   "dependencies": {
     "@google/genai": "^3.7.0"

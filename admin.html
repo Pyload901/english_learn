@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Admin</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="page">
+  <div class="topbar">
+    <h1>Admin</h1>
+    <a href="/">Back to the tutor</a>
+  </div>
+  <div class="error" id="error" role="alert"></div>
+
+  <h2>Invites</h2>
+  <p class="muted">Each link lets one person create an account. Send it to them directly.</p>
+  <p><button class="primary" id="new-invite">Create invite link</button></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Link</th><th>Created</th><th></th></tr></thead>
+    <tbody id="invites"></tbody>
+  </table></div>
+
+  <h2>People</h2>
+  <p class="muted">Daily limit is in tokens and resets at midnight UTC. Leave it empty to use the default (<span id="default-limit"></span>).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Email</th><th>Used today</th><th>Daily limit</th><th>Status</th><th></th></tr></thead>
+    <tbody id="users"></tbody>
+  </table></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => n.toLocaleString('en-US');
+
+// Builds elements with textContent only: emails and codes are never parsed as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) { location.href = '/login'; throw new Error('Signed out'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed.');
+  return data;
+}
+
+async function run(action) {
+  $('error').textContent = '';
+  try {
+    await action();
+    await load();
+  } catch (err) {
+    $('error').textContent = err.message;
+  }
+}
+
+function emptyRow(columns, text) {
+  return el('tr', {}, el('td', { colSpan: columns, className: 'empty', textContent: text }));
+}
+
+async function load() {
+  const data = await api('/api/admin');
+  $('default-limit').textContent = fmt(data.defaultLimit);
+
+  $('invites').replaceChildren(...(data.invites.length ? data.invites.map((invite) => {
+    const link = `${location.origin}/login?invite=${encodeURIComponent(invite.code)}`;
+    const copy = el('button', { textContent: 'Copy' });
+    copy.onclick = async () => {
+      await navigator.clipboard.writeText(link);
+      copy.textContent = 'Copied';
+      setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    };
+    const remove = el('button', { textContent: 'Delete' });
+    remove.onclick = () => run(() => api('/api/admin/invite/delete', { code: invite.code }));
+    return el('tr', {},
+      el('td', { className: 'wide', textContent: link }),
+      el('td', { textContent: new Date(invite.createdAt).toLocaleDateString() }),
+      el('td', {}, copy, ' ', remove));
+  }) : [emptyRow(3, 'No open invites.')]));
+
+  $('users').replaceChildren(...data.users.map((user) => {
+    const limit = el('input', {
+      type: 'number', min: 0, step: 1000, placeholder: fmt(data.defaultLimit),
+      value: user.dailyLimit ?? '', ariaLabel: `Daily limit for ${user.email}`,
+    });
+    const save = el('button', { textContent: 'Save' });
+    save.onclick = () => run(() => api('/api/admin/user', {
+      id: user.id, dailyLimit: limit.value === '' ? null : Math.round(Number(limit.value)),
+    }));
+    const toggle = el('button', { textContent: user.disabled ? 'Enable' : 'Disable', disabled: user.admin });
+    toggle.onclick = () => run(() => api('/api/admin/user', { id: user.id, disabled: !user.disabled }));
+    return el('tr', {},
+      el('td', { textContent: user.email + (user.admin ? ' (admin)' : '') }),
+      el('td', { className: 'num', textContent: fmt(user.usedToday) }),
+      el('td', {}, limit, ' ', save),
+      el('td', { textContent: user.disabled ? 'Disabled' : 'Active' }),
+      el('td', {}, toggle));
+  }));
+}
+
+$('new-invite').onclick = () => run(() => api('/api/admin/invite', {}));
+load().catch((err) => { $('error').textContent = err.message; });
+</script>
+</body>
+</html>

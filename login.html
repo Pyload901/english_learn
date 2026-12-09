@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Sign in</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="card">
+  <h1>English Tutor</h1>
+  <div class="muted" id="subtitle">Sign in to start practising.</div>
+
+  <form id="form">
+    <label>Email
+      <input id="email" type="email" autocomplete="email" required>
+    </label>
+    <label>Password
+      <input id="password" type="password" autocomplete="current-password" minlength="8" required>
+    </label>
+    <label id="invite-row" hidden>Invite code
+      <input id="invite" type="text" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="error" id="error" role="alert"></div>
+    <button class="primary" id="submit">Sign in</button>
+  </form>
+
+  <div class="switch">
+    <span id="switch-text">Have an invite?</span>
+    <button class="link" id="switch" type="button">Create an account</button>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let registering = false;
+
+function setMode(register) {
+  registering = register;
+  $('invite-row').hidden = !register;
+  $('invite').required = register;
+  $('password').autocomplete = register ? 'new-password' : 'current-password';
+  $('subtitle').textContent = register ? 'Create your account with an invite code.' : 'Sign in to start practising.';
+  $('submit').textContent = register ? 'Create account' : 'Sign in';
+  $('switch-text').textContent = register ? 'Already have an account?' : 'Have an invite?';
+  $('switch').textContent = register ? 'Sign in' : 'Create an account';
+  $('error').textContent = '';
+}
+
+$('switch').onclick = () => setMode(!registering);
+
+// Invite links look like /login?invite=CODE
+const invite = new URLSearchParams(location.search).get('invite');
+if (invite) {
+  $('invite').value = invite;
+  setMode(true);
+}
+
+$('form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  $('error').textContent = '';
+  $('submit').disabled = true;
+  try {
+    const res = await fetch(registering ? '/api/register' : '/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: $('email').value,
+        password: $('password').value,
+        invite: registering ? $('invite').value : undefined,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.');
+    location.href = '/';
+  } catch (err) {
+    $('error').textContent = err.message;
+    $('submit').disabled = false;
+  }
+};
+</script>
+</body>
+</html>

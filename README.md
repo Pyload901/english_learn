@@ -2,6 +2,16 @@
 
 A one-page web app for practising spoken English with a voice tutor on the Gemini Live API. Open the page, press **Start talking**, and speak.
 
+## Accounts
+
+People sign in with an email and password. New accounts need an invite link, which an admin creates on the **Admin** page (one link per person).
+
+- **First admin:** register with the value of `APP_PASSWORD` as the invite code. That works only until an admin exists.
+- **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 500,000, resets at midnight UTC). An admin can change it per person or disable an account.
+- **Forgotten password:** there is no reset by email yet.
+
+Accounts live in `data/db.json` (or `DATA_DIR`). Passwords are stored as salted scrypt hashes.
+
 ## Run locally
 
 Needs Node 22 or newer.
@@ -12,21 +22,26 @@ npm install
 npm start               # http://localhost:3000
 ```
 
-## Deploy to a VPS
+With `APP_PASSWORD` empty, the first account created from the same machine becomes the admin.
 
-Browsers only allow the microphone over HTTPS, and anyone who can reach the app can spend your API key. So a public server needs both a domain with HTTPS and `APP_PASSWORD` set.
+## Deploy
 
-One-time setup on the server (Ubuntu or Debian, as a user called `deploy`):
+Browsers only allow the microphone over HTTPS, so a public server needs a domain with HTTPS in front of the app (see `deploy/Caddyfile`).
 
-1. Install Node 22+ and [Caddy](https://caddyserver.com/docs/install).
-2. Create the app folder and its `.env`:
-   ```bash
-   sudo mkdir -p /opt/english_learn && sudo chown deploy: /opt/english_learn
-   nano /opt/english_learn/.env     # GOOGLE_AI_STUDIO_API_KEY=... and APP_PASSWORD=...
-   chmod 600 /opt/english_learn/.env
-   ```
-3. Install the service from `deploy/english-tutor.service` (instructions are at the top of that file).
-4. Point your domain at the server, put it in `deploy/Caddyfile`, copy that to `/etc/caddy/Caddyfile`, and run `sudo systemctl reload caddy`.
+Settings, as environment variables or a `.env` file next to `server.js`:
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_AI_STUDIO_API_KEY` | Gemini API key. Required. |
+| `APP_PASSWORD` | Invite code for the first admin account. Required on a public server. |
+| `DATA_DIR` | Folder for `db.json`. Defaults to `data` next to the app. |
+| `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
+| `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
+| `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes). Default 40. |
+
+**In Docker, mount a volume on the data folder.** Without one, every deploy starts with an empty database and all accounts are lost. For example `-v english_data:/app/data`, or set `DATA_DIR` to wherever the volume is mounted. The image must include every `.js`, `.html` and `.css` file in the repository root.
+
+Without Docker, `deploy/english-tutor.service` is a systemd unit you can adapt.
 
 ## Automatic deploys
 

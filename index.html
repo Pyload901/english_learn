@@ -23,7 +23,11 @@
     display: flex; flex-direction: column; height: 100dvh;
   }
   header { padding: 20px 20px 12px; max-width: 760px; width: 100%; margin: 0 auto; }
-  h1 { font-size: 20px; margin: 0 0 12px; letter-spacing: -0.01em; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .account { font-size: 13px; color: var(--muted); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; justify-content: flex-end; }
+  .account a, .account button { color: var(--accent); font-size: 13px; }
+  .account button { border: 0; background: none; padding: 0; text-decoration: underline; }
   .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
   label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   select, button {
@@ -51,7 +55,14 @@
 </head>
 <body>
 <header>
-  <h1>English Tutor</h1>
+  <div class="top">
+    <h1>English Tutor</h1>
+    <div class="account">
+      <span id="who"></span>
+      <a id="admin-link" href="/admin" hidden>Admin</a>
+      <button id="logout" type="button">Sign out</button>
+    </div>
+  </div>
   <div class="controls">
     <label>Practice
       <select id="mode">
@@ -337,30 +348,67 @@ function stopMic() {
 
 // ---------- token usage (as reported by the API, one report per turn) ----------
 const usage = { input: 0, output: 0 };
+const daily = { used: 0, limit: 0 };
 const fmt = (n) => n.toLocaleString('en-US');
 
 function showUsage() {
-  const allTime = Number(localStorage.getItem('tokensAllTime') || 0);
   $('usage').textContent = `Tokens this session: ${fmt(usage.input + usage.output)} `
-    + `(input ${fmt(usage.input)} · output ${fmt(usage.output)}) · all sessions in this browser: ${fmt(allTime)}`;
+    + `(input ${fmt(usage.input)} · output ${fmt(usage.output)})`
+    + (daily.limit ? ` · today: ${fmt(daily.used)} of ${fmt(daily.limit)}` : '');
 }
 
-function addUsage(u) {
+async function addUsage(u) {
   const input = u.promptTokenCount || 0;
   const output = (u.responseTokenCount || 0) + (u.thoughtsTokenCount || 0);
   usage.input += input;
   usage.output += output;
-  localStorage.setItem('tokensAllTime', Number(localStorage.getItem('tokensAllTime') || 0) + input + output);
+  showUsage();
+  // The server keeps each person's daily total.
+  try {
+    const res = await fetch('/api/usage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input, output }),
+    });
+    if (res.status === 401) return void (location.href = '/login');
+    if (!res.ok) return;
+    Object.assign(daily, await res.json());
+    showUsage();
+    if (active && daily.used >= daily.limit) {
+      stop('You have reached your limit for today. It resets at midnight UTC.', true);
+    }
+  } catch {}
+}
+
+// ---------- account ----------
+async function loadAccount() {
+  const res = await fetch('/api/me');
+  if (res.status === 401) return void (location.href = '/login');
+  const me = await res.json();
+  $('who').textContent = me.email;
+  $('admin-link').hidden = !me.admin;
+  Object.assign(daily, me.usage);
   showUsage();
 }
-showUsage();
+
+$('logout').onclick = async () => {
+  if (active) stop();
+  await fetch('/api/logout', { method: 'POST' });
+  location.href = '/login';
+};
+
+loadAccount();
 
 // ---------- Gemini Live session ----------
 async function connect() {
   ready = false;
   const res = await fetch('/token', { method: 'POST' });
+  if (res.status === 401) return void (location.href = '/login');
   const info = await res.json();
-  if (!res.ok) throw new Error(info.error || 'Could not get a session token');
+  if (!res.ok) {
+    loadAccount(); // the limit may have changed since the page loaded
+    throw new Error(info.error || 'Could not get a session token');
+  }
   if (!active) return;
 
   const resuming = Boolean(resumeHandle);
