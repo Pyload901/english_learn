@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — History</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="page">
+  <div class="topbar">
+    <h1>History</h1>
+    <a href="/">Back to the tutor</a>
+  </div>
+  <div class="error" id="error" role="alert"></div>
+  <div id="view"><p class="muted">Loading…</p></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => n.toLocaleString('en-US');
+const MODES = {
+  chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
+  work: 'Work & meetings', interview: 'Job interview',
+};
+
+// Builds elements with textContent only: transcripts are never parsed as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
+const SERVER_ERROR = 'Something went wrong on the server. Try again in a moment.';
+
+// Errors made here carry text that is fit to show; anything else is a bug and gets generic wording.
+const problem = (message, status) => Object.assign(new Error(message), { plain: true, status });
+const plain = (err) => (err.plain ? err.message : 'Something went wrong. Try again in a moment.');
+
+async function api(path, body) {
+  let res;
+  try {
+    res = await fetch(path, body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw problem(NET_ERROR);
+  }
+  if (res.status === 401) { location.href = '/login'; throw problem('Signed out', 401); }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw problem(data?.error || SERVER_ERROR, res.status);
+  if (!data || typeof data !== 'object') throw problem(SERVER_ERROR);
+  return data;
+}
+
+const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const modeName = (mode) => (Object.hasOwn(MODES, mode) ? MODES[mode] : String(mode || 'Conversation'));
+const count = (n) => `${fmt(n)} ${n === 1 ? 'message' : 'messages'}`;
+const show = (...nodes) => $('view').replaceChildren(...nodes);
+const backLink = () => el('a', { href: '/history', textContent: '← All conversations' });
+
+async function showList() {
+  const { conversations } = await api('/api/conversations');
+  if (!Array.isArray(conversations)) throw problem(SERVER_ERROR);
+  if (!conversations.length) {
+    return show(el('p', { className: 'empty', textContent: 'No conversations yet. Once you talk with the tutor, your conversations are kept here.' }));
+  }
+  show(el('ul', { className: 'conv-list' }, ...conversations.map((c) => el('li', {},
+    el('a', { className: 'conv', href: `/history?id=${encodeURIComponent(c.id)}` },
+      el('span', { className: 'conv-when', textContent: when(c.startedAt) }),
+      el('span', { className: 'conv-meta', textContent: `${modeName(c.mode)} · ${count(c.messageCount)}` }),
+      el('span', { className: 'conv-preview', textContent: c.preview || '' }))))));
+}
+
+async function showConversation(id) {
+  let c;
+  try {
+    c = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    return show(el('p', { className: 'empty', textContent: 'That conversation could not be found.' }), el('p', {}, backLink()));
+  }
+  if (!Array.isArray(c.messages)) throw problem(SERVER_ERROR);
+  const tokens = (c.tokens?.input || 0) + (c.tokens?.output || 0);
+  const remove = el('button', { className: 'danger', textContent: 'Delete' });
+  remove.onclick = async () => {
+    if (!confirm('Delete this conversation? This cannot be undone.')) return;
+    $('error').textContent = '';
+    remove.disabled = true;
+    try {
+      await api('/api/conversations/delete', { id: c.id });
+      location.replace('/history');
+    } catch (err) {
+      remove.disabled = false;
+      $('error').textContent = plain(err);
+    }
+  };
+  show(
+    el('p', {}, backLink()),
+    el('div', { className: 'conv-head' },
+      el('div', {},
+        el('h2', { textContent: when(c.startedAt) }),
+        el('p', { className: 'muted', textContent: `${modeName(c.mode)} · ${count(c.messages.length)} · ${fmt(tokens)} tokens` })),
+      remove),
+    el('div', { className: 'log' }, ...c.messages.map((m) => el('div', { className: `msg ${m.role === 'me' ? 'me' : 'tutor'}` },
+      el('span', { className: 'who', textContent: m.role === 'me' ? 'You' : 'Tutor' }),
+      el('span', { textContent: m.text })))));
+}
+
+const id = new URLSearchParams(location.search).get('id');
+(id ? showConversation(id) : showList()).catch((err) => {
+  if (err.status === 401) return;
+  if (!err.plain) console.error(err);
+  show(el('p', { className: 'empty', textContent: plain(err) }),
+    el('p', {}, el('a', { href: location.href, textContent: 'Try again' })));
+});
+</script>
+</body>
+</html>

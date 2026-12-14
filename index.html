@@ -8,12 +8,12 @@
   :root {
     color-scheme: light dark;
     --bg: #f6f5f1; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a65;
-    --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --me: #e8f1ee; --danger: #b3402e;
+    --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --me: #e8f1ee; --danger: #b3402e; --danger-text: #ffffff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #161715; --panel: #1f201e; --text: #ecebe6; --muted: #9a9993;
-      --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --me: #233330; --danger: #e5806f;
+      --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --me: #233330; --danger: #e5806f; --danger-text: #1d0d09;
     }
   }
   * { box-sizing: border-box; }
@@ -23,12 +23,13 @@
     display: flex; flex-direction: column; height: 100dvh;
   }
   header { padding: 20px 20px 12px; max-width: 760px; width: 100%; margin: 0 auto; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; white-space: nowrap; }
   .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
   .account { font-size: 13px; color: var(--muted); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; justify-content: flex-end; }
   .account a, .account button { color: var(--accent); font-size: 13px; }
   .account button { border: 0; background: none; padding: 0; text-decoration: underline; }
-  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  .controls, .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  .actions { margin-top: 10px; }
   label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   select, button {
     font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel);
@@ -37,9 +38,13 @@
   button { cursor: pointer; }
   button:disabled, select:disabled { opacity: 0.5; cursor: default; }
   #talk { background: var(--accent); color: var(--accent-text); border-color: transparent; font-weight: 600; min-width: 150px; }
-  #talk.on { background: var(--danger); color: #fff; }
+  #talk.on { background: var(--danger); color: var(--danger-text); }
+  #pause { min-width: 92px; }
+  #pause.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; font-weight: 600; }
   #status { margin-top: 10px; font-size: 14px; color: var(--muted); min-height: 21px; }
   #status.err { color: var(--danger); }
+  body[data-phase="paused"] #status { border-left: 3px solid var(--accent); padding-left: 9px; }
+  body[data-phase="paused"] #status:not(.err) { color: var(--text); font-weight: 600; }
   main { flex: 1; overflow-y: auto; }
   #log { max-width: 760px; margin: 0 auto; padding: 8px 20px 32px; display: flex; flex-direction: column; gap: 10px; }
   .msg { padding: 10px 14px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -47,10 +52,37 @@
   .msg.me { background: var(--me); align-self: flex-end; }
   .who { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
   .empty { color: var(--muted); padding: 24px 0; }
-  #mic { max-width: 220px; }
+  #mic { max-width: 260px; }
   #usage { margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   #meter { margin-top: 8px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
   #level { height: 100%; width: 0; background: var(--accent); transition: width 80ms linear; }
+  #save-note { margin-top: 4px; font-size: 12px; color: var(--danger); }
+
+  /* Phones, upright or on their side: keep the controls short so the conversation has room. */
+  @media (max-width: 520px), (max-height: 480px) {
+    header { padding: 10px 16px 8px; }
+    .top { margin-bottom: 6px; }
+    label { gap: 2px; }
+    #who { display: none; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .controls label:last-child { grid-column: 1 / -1; }
+    select { width: 100%; min-height: 40px; }
+    #mic { max-width: none; }
+    .actions { gap: 8px; margin-top: 8px; }
+    .actions button { min-height: 40px; padding: 8px 10px; white-space: nowrap; flex: 1; }
+    #talk { flex-basis: 100%; min-width: 0; }
+    .account { flex-wrap: nowrap; gap: 10px; white-space: nowrap; }
+    .account a, .account button { padding: 10px 0; margin: -10px 0; }
+    #status { margin-top: 8px; }
+    #meter, #usage { margin-top: 6px; }
+    #usage .detail { display: none; }
+    #log { padding: 8px 16px 24px; }
+  }
+  @media (max-height: 480px) and (min-width: 560px) {
+    body { flex-direction: row; }
+    header { flex: none; width: 360px; margin: 0; overflow-y: auto; }
+    main { min-width: 0; }
+  }
 </style>
 </head>
 <body>
@@ -59,6 +91,7 @@
     <h1>English Tutor</h1>
     <div class="account">
       <span id="who"></span>
+      <a id="history-link" href="/history">History</a>
       <a id="admin-link" href="/admin" hidden>Admin</a>
       <button id="logout" type="button">Sign out</button>
     </div>
@@ -82,13 +115,16 @@
     <label>Microphone
       <select id="mic"><option value="">Default</option></select>
     </label>
+  </div>
+  <div class="actions">
     <button id="talk">Start talking</button>
-    <button id="mute" disabled>Mute mic</button>
+    <button id="pause" disabled>Pause</button>
     <button id="feedback" disabled>Get feedback</button>
   </div>
   <div id="status" role="status">Press “Start talking” and allow the microphone.</div>
   <div id="meter" title="Microphone level"><div id="level"></div></div>
   <div id="usage"></div>
+  <div id="save-note" role="status" hidden>Not saved yet. Still trying…</div>
 </header>
 <main id="scroll">
   <div id="log"><div class="empty">Your conversation will appear here.</div></div>
@@ -135,15 +171,48 @@ const MODES = {
 };
 
 const $ = (id) => document.getElementById(id);
-const talkBtn = $('talk'), muteBtn = $('mute'), feedbackBtn = $('feedback');
-const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll');
+const talkBtn = $('talk'), pauseBtn = $('pause'), feedbackBtn = $('feedback');
+const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll'), historyLink = $('history-link');
 
-let active = false, muted = false, ready = false;
+const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
+const SERVER_ERROR = 'Something went wrong on the server. Try again in a moment.';
+
+// An error whose text is fit to show. whilePaused is the wording for a failure
+// that may pass, shown when a running session is paused instead of ended.
+class Problem extends Error {
+  constructor(message, whilePaused) {
+    super(message);
+    this.whilePaused = whilePaused;
+  }
+}
+
+// crypto.randomUUID needs https; this covers plain http on a local network.
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+let phase = 'idle'; // 'idle' | 'live' | 'paused'
+let gen = 0;        // goes up on every start, pause, resume and stop, so overtaken async work can tell
+let ready = false;  // the current connection has finished its setup
 let ws = null, audioCtx = null, micStream = null, micNode = null, micSource = null;
-let resumeHandle = null, connectedAt = 0, reconnecting = false;
+let resumeHandle = null;
 let nextPlayTime = 0;
 const playing = new Set();
-let bubble = null; // { role, el }
+let bubble = null; // { role, el, msg }
+let usage = { input: 0, output: 0 };
+let convo = newConversation();
+
+function newConversation() {
+  return {
+    id: newId(), mode: $('mode').value, accent: $('accent').value, messages: [], tokens: usage,
+    shown: false, dirty: false, saving: null, fails: 0, retry: 0,
+  };
+}
 
 function setStatus(text, isError = false) {
   statusEl.textContent = text;
@@ -154,6 +223,7 @@ function setStatus(text, isError = false) {
 function appendText(role, text) {
   if (!text) return;
   if (!bubble || bubble.role !== role) {
+    if (!text.trim()) return; // a stray space must not open an empty bubble
     logEl.querySelector('.empty')?.remove();
     const el = document.createElement('div');
     el.className = `msg ${role}`;
@@ -163,10 +233,100 @@ function appendText(role, text) {
     const body = document.createElement('span');
     el.append(who, body);
     logEl.append(el);
-    bubble = { role, el: body };
+    const msg = { role, text: '', at: Date.now() };
+    convo.messages.push(msg);
+    bubble = { role, el: body, msg };
   }
   bubble.el.textContent += text;
+  bubble.msg.text += text;
   scrollEl.scrollTop = scrollEl.scrollHeight;
+  touch();
+}
+
+// ---------- saving the conversation ----------
+const SAVE_DELAY_MS = 1500;
+const RETRY_MAX_MS = 30000;
+const unsaved = new Set(); // conversations with changes the server does not have yet
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let saveTimer = 0;
+
+function touch() {
+  convo.dirty = true;
+  unsaved.add(convo);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, SAVE_DELAY_MS);
+}
+
+// The id is chosen here, so sending a save twice can never make two conversations.
+function save(c = convo, leaving = false) {
+  if (c === convo) clearTimeout(saveTimer);
+  if (!c.dirty) return;
+  const messages = c.messages.filter((m) => m.text.trim()).slice(-1000)
+    .map((m) => ({ role: m.role, text: m.text, at: m.at }));
+  if (!messages.length) {
+    c.dirty = false;
+    if (!c.saving) unsaved.delete(c);
+    return;
+  }
+  if (c.saving && !leaving) return; // the save in flight sends again when it finishes
+  clearTimeout(c.retry);
+  c.dirty = false;
+  // rev lets the server ignore an older save that arrives after a newer one.
+  c.rev = (c.rev || 0) + 1;
+  const body = JSON.stringify({ id: c.id, rev: c.rev, mode: c.mode, accent: c.accent, messages, tokens: c.tokens });
+  const job = c.saving = (async () => {
+    let saved = false;
+    try {
+      const res = await fetch('/api/conversations/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...asAccount() },
+        body,
+        keepalive: new Blob([body]).size < 60000, // browsers refuse larger keepalive bodies
+      });
+      if (res.status === 401) return void (location.href = '/login');
+      if (res.status === 409) return wrongAccount();
+      saved = res.ok;
+    } catch {}
+    if (c.saving === job) c.saving = null;
+    if (saved) {
+      c.fails = 0;
+      if (c.dirty) save(c);
+      else unsaved.delete(c);
+    } else {
+      // Never interrupt the conversation, and never give up: 2 s, 4 s, … up to 30 s.
+      c.dirty = true;
+      clearTimeout(c.retry);
+      c.retry = setTimeout(() => save(c), Math.min(RETRY_MAX_MS, 2000 * 2 ** c.fails++));
+    }
+    $('save-note').hidden = ![...unsaved].some((x) => x.fails >= 2);
+  })();
+}
+
+function flush() {
+  for (const c of unsaved) save(c, true);
+}
+addEventListener('pagehide', flush);
+// Phones often never fire pagehide; a hidden page may not come back.
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+
+// Waits until everything is saved, including saves that follow a save, but not for ever.
+async function drain(ms) {
+  const until = Date.now() + ms;
+  while (unsaved.size && Date.now() < until) {
+    for (const c of unsaved) save(c);
+    await Promise.race([Promise.all([...unsaved].map((c) => c.saving)), wait(until - Date.now())]);
+    if (unsaved.size) await wait(Math.min(300, Math.max(0, until - Date.now())));
+  }
+}
+
+// A session that cannot be resumed has lost its memory, so the tutor is given the recent turns.
+function recap() {
+  const lines = convo.messages.filter((m) => m.text.trim()).slice(-30)
+    .map((m) => `${m.role === 'me' ? 'Learner' : 'Tutor'}: ${m.text.trim()}`);
+  while (lines.length > 1 && lines.join('\n').length > 6000) lines.shift();
+  if (!lines.length) return '';
+  return '\n\nConversation so far (you were paused or disconnected; continue naturally from here, '
+    + `do not restart or re-greet):\n${lines.join('\n').slice(-6000)}`;
 }
 
 // ---------- audio out (24 kHz PCM16 from the model) ----------
@@ -298,9 +458,9 @@ async function startMic() {
     let peak = 0;
     for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
     const level = peak / 32768;
-    levelEl.style.width = `${muted ? 0 : Math.min(100, Math.sqrt(level) * 100)}%`;
+    levelEl.style.width = `${Math.min(100, Math.sqrt(level) * 100)}%`;
     if (level > 0.01) lastSoundAt = Date.now();
-    if (!muted && ready) {
+    if (ready) {
       if (Date.now() - lastSoundAt > 4000) {
         setStatus(`No sound from “${micLabel}”. Pick another microphone above, or check it is not muted in your system settings.`, true);
       } else if (statusEl.classList.contains('err')) {
@@ -308,11 +468,11 @@ async function startMic() {
       }
     }
     const now = Date.now();
-    if (level > SPEECH_LEVEL && !muted) lastLoudAt = lastActivityAt = now;
-    if (active && ready && now - lastActivityAt > IDLE_STOP_MS) {
+    if (level > SPEECH_LEVEL) lastLoudAt = lastActivityAt = now;
+    if (ready && now - lastActivityAt > IDLE_STOP_MS) {
       return stop('Session ended after 5 minutes of silence, to save credits. Press “Start talking” to continue.');
     }
-    if (!ready || muted || ws?.readyState !== WebSocket.OPEN) { sending = false; preroll.length = 0; return; }
+    if (!ready || ws?.readyState !== WebSocket.OPEN) { sending = false; preroll.length = 0; return; }
     if (now - lastLoudAt < HANGOVER_MS) {
       if (!sending) {
         sending = true;
@@ -333,8 +493,11 @@ async function startMic() {
 
 micSel.onchange = async () => {
   localStorage.setItem('micId', micSel.value);
-  if (!active) return;
-  try { await openMic(); } catch (err) { setStatus(`Could not open that microphone: ${err.message}`, true); }
+  try {
+    await micQueue(() => (phase === 'live' && micNode ? openMic() : null));
+  } catch (err) {
+    setStatus('Could not open that microphone. Pick another one above.', true);
+  }
 };
 
 function stopMic() {
@@ -346,15 +509,37 @@ function stopMic() {
   levelEl.style.width = '0';
 }
 
+// Mic changes run one at a time, so quick Pause/Resume clicks cannot leave a microphone open.
+let micJob = Promise.resolve();
+function micQueue(fn) {
+  const job = micJob.then(fn);
+  micJob = job.catch(() => {});
+  return job;
+}
+
+// Opens or releases the microphone to match the phase at the moment its turn comes.
+function syncMic() {
+  return micQueue(async () => {
+    try {
+      if (phase === 'live' && !micNode) await startMic();
+    } catch (err) {
+      stopMic();
+      throw err;
+    }
+    if (phase !== 'live') stopMic();
+  });
+}
+
 // ---------- token usage (as reported by the API, one report per turn) ----------
-const usage = { input: 0, output: 0 };
 const daily = { used: 0, limit: 0 };
 const fmt = (n) => n.toLocaleString('en-US');
 
 function showUsage() {
-  $('usage').textContent = `Tokens this session: ${fmt(usage.input + usage.output)} `
-    + `(input ${fmt(usage.input)} · output ${fmt(usage.output)})`
-    + (daily.limit ? ` · today: ${fmt(daily.used)} of ${fmt(daily.limit)}` : '');
+  const detail = document.createElement('span');
+  detail.className = 'detail';
+  detail.textContent = ` (input ${fmt(usage.input)} · output ${fmt(usage.output)})`;
+  $('usage').replaceChildren(`Tokens this session: ${fmt(usage.input + usage.output)}`, detail,
+    daily.limit ? ` · today: ${fmt(daily.used)} of ${fmt(daily.limit)}` : '');
 }
 
 async function addUsage(u) {
@@ -363,61 +548,114 @@ async function addUsage(u) {
   usage.input += input;
   usage.output += output;
   showUsage();
+  touch();
   // The server keeps each person's daily total.
   try {
     const res = await fetch('/api/usage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...asAccount() },
       body: JSON.stringify({ input, output }),
     });
     if (res.status === 401) return void (location.href = '/login');
+    if (res.status === 409) return wrongAccount();
     if (!res.ok) return;
     Object.assign(daily, await res.json());
     showUsage();
-    if (active && daily.used >= daily.limit) {
+    if (phase !== 'idle' && daily.used >= daily.limit) {
       stop('You have reached your limit for today. It resets at midnight UTC.', true);
     }
   } catch {}
 }
 
 // ---------- account ----------
+// Requests carry the account this page was opened by. If someone else signs in
+// with the same browser, the server refuses them (409) rather than let this
+// page talk, or save its transcript, under the other person's account.
+let accountId = null;
+const asAccount = () => (accountId ? { 'X-Account': accountId } : {});
+
+function wrongAccount() {
+  unsaved.clear();
+  location.reload();
+}
+
 async function loadAccount() {
-  const res = await fetch('/api/me');
-  if (res.status === 401) return void (location.href = '/login');
-  const me = await res.json();
-  $('who').textContent = me.email;
-  $('admin-link').hidden = !me.admin;
-  Object.assign(daily, me.usage);
-  showUsage();
+  try {
+    const res = await fetch('/api/me');
+    if (res.status === 401) return void (location.href = '/login');
+    if (!res.ok) return;
+    const me = await res.json();
+    accountId ??= me.id;
+    $('who').textContent = me.email;
+    $('admin-link').hidden = !me.admin;
+    Object.assign(daily, me.usage);
+    showUsage();
+  } catch {}
 }
 
 $('logout').onclick = async () => {
-  if (active) stop();
-  await fetch('/api/logout', { method: 'POST' });
+  if (phase !== 'idle') stop();
+  $('logout').disabled = true;
+  await drain(4000); // long enough for a slow save, short enough not to trap anyone offline
+  try {
+    await fetch('/api/logout', { method: 'POST' });
+  } catch {
+    $('logout').disabled = false;
+    return setStatus(NET_ERROR, true);
+  }
   location.href = '/login';
 };
 
 loadAccount();
 
 // ---------- Gemini Live session ----------
-async function connect() {
-  ready = false;
-  const res = await fetch('/token', { method: 'POST' });
-  if (res.status === 401) return void (location.href = '/login');
-  const info = await res.json();
-  if (!res.ok) {
-    loadAccount(); // the limit may have changed since the page loaded
-    throw new Error(info.error || 'Could not get a session token');
-  }
-  if (!active) return;
+const HANDSHAKE_MS = 15000;
+const CONNECTION_LOST = 'The connection to the tutor closed and could not be reopened. Press “Start talking” to try again.';
 
-  const resuming = Boolean(resumeHandle);
+function dropSocket() {
+  const old = ws;
+  ws = null;
+  try { old?.close(); } catch {}
+}
+
+async function getToken() {
+  let res;
+  try {
+    res = await fetch('/token', { method: 'POST', headers: asAccount() });
+  } catch {
+    throw new Problem(NET_ERROR, 'Could not reconnect. Check your connection and press Resume again.');
+  }
+  if (res.status === 401) return void (location.href = '/login');
+  if (res.status === 409) return void wrongAccount();
+  const info = await res.json().catch(() => null);
+  if (res.ok && info?.token) return info;
+  // Only a clear answer from our server (such as the daily limit) ends the session.
+  if (res.status < 500 && info?.error) {
+    loadAccount(); // the limit may have changed since the page loaded
+    throw new Problem(info.error);
+  }
+  throw new Problem(info?.error || SERVER_ERROR,
+    'Could not reconnect because something went wrong on the server. Press Resume again in a moment.');
+}
+
+// how: 'fresh' starts from nothing and greets, 'resume' continues with the saved
+// handle, 'recap' opens a new session that is told the conversation so far.
+async function connect(how = resumeHandle ? 'resume' : 'recap') {
+  const g = gen;
+  ready = false;
+  render();
+  const info = await getToken();
+  if (!info || g !== gen) return;
+
+  const soFar = how === 'recap' ? recap() : '';
+  const greet = how === 'fresh' || (how === 'recap' && !soFar);
   const url = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.'
     + `${info.apiVersion}.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(info.token)}`;
   const sock = new WebSocket(url);
   sock.binaryType = 'arraybuffer';
   ws = sock;
-  connectedAt = Date.now();
+  const openedAt = Date.now();
+  let setUp = false;
 
   sock.onopen = () => {
     sock.send(JSON.stringify({
@@ -427,33 +665,40 @@ async function connect() {
           responseModalities: ['AUDIO'],
           speechConfig: { languageCode: $('accent').value },
         },
-        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}` }] },
+        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}${soFar}` }] },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         // No cap of our own: history is only trimmed when the model's context
         // window is nearly full, which also lets sessions run past 15 minutes.
         contextWindowCompression: { slidingWindow: {} },
-        sessionResumption: resuming ? { handle: resumeHandle } : {},
+        sessionResumption: how === 'resume' ? { handle: resumeHandle } : {},
       },
     }));
   };
 
   sock.onmessage = (ev) => {
+    if (ws !== sock) return; // replaced, paused or stopped
     const text = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data);
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
 
     if (msg.setupComplete) {
-      ready = true;
-      setStatus(muted ? 'Mic muted.' : 'Listening — speak whenever you like.');
-      if (!resuming) {
+      ready = setUp = true;
+      // The previous session stays on screen until the new one really starts.
+      if (!convo.shown) {
+        clearLog();
+        convo.shown = true;
+      }
+      render();
+      setStatus('Listening — speak whenever you like.');
+      if (greet) {
         sock.send(JSON.stringify({ realtimeInput: { text: 'Hi! I am ready to start the session.' } }));
       }
     }
     if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
       resumeHandle = msg.sessionResumptionUpdate.newHandle;
     }
-    if (msg.goAway) reconnect();
+    if (msg.goAway) return reopen();
     if (msg.usageMetadata) addUsage(msg.usageMetadata);
 
     const sc = msg.serverContent;
@@ -469,87 +714,138 @@ async function connect() {
     }
   };
 
-  sock.onclose = (ev) => {
-    if (ws !== sock || !active) return; // replaced by a reconnect, or user stopped
+  const lost = (ev) => {
+    if (ws !== sock) return; // replaced, paused or stopped
+    const early = !setUp || Date.now() - openedAt < 5000;
+    // A handle expires about two hours after its connection ended, and can be
+    // refused; carry on without it rather than ending the session.
+    if (how === 'resume' && early) {
+      resumeHandle = null;
+      return reopen('recap');
+    }
     // The service ends connections after ~10 minutes; pick the session back up.
-    if (resumeHandle && Date.now() - connectedAt > 5000) return reconnect();
-    stop(`Connection closed${ev.reason ? `: ${ev.reason}` : ` (code ${ev.code})`}`, true);
+    if (resumeHandle && !early) return reopen('resume');
+    console.warn('Tutor connection closed', ev?.code, ev?.reason);
+    stop(CONNECTION_LOST, true);
   };
+  sock.onclose = lost;
+  // A connection that never finishes its setup counts as one that closed early.
+  setTimeout(() => { if (!setUp) lost(); }, HANDSHAKE_MS);
 }
 
-async function reconnect() {
-  if (reconnecting || !active) return;
-  reconnecting = true;
-  ready = false;
+async function reopen(how) {
+  const g = gen;
   setStatus('Reconnecting…');
-  const old = ws;
-  ws = null;
-  try { old?.close(); } catch {}
+  dropSocket();
   try {
-    await connect();
+    await connect(how);
   } catch (err) {
-    stop(err.message, true);
-  } finally {
-    reconnecting = false;
+    if (g === gen) fail(err, true);
   }
 }
 
-async function start() {
-  active = true;
-  muted = false;
-  resumeHandle = null;
+// A failure that may pass leaves a running session paused, so it can be picked
+// up again; anything else ends it.
+function fail(err, canResume) {
+  if (!(err instanceof Problem)) {
+    console.error(err);
+    err = new Problem('Something went wrong. Try again in a moment.', 'Something went wrong. Press Resume to try again.');
+  }
+  if (!canResume || !err.whilePaused) return stop(err.message, true);
+  halt('paused');
+  setStatus(err.whilePaused, true);
+}
+
+function render() {
+  const idle = phase === 'idle';
+  document.body.dataset.phase = phase;
+  talkBtn.textContent = idle ? 'Start talking' : 'Stop';
+  talkBtn.classList.toggle('on', !idle);
+  pauseBtn.disabled = idle || (phase === 'live' && !convo.shown); // nothing to pause until it has connected
+  pauseBtn.textContent = phase === 'paused' ? 'Resume' : 'Pause';
+  pauseBtn.classList.toggle('primary', phase === 'paused');
+  feedbackBtn.disabled = !ready;
+  $('mode').disabled = $('accent').disabled = !idle;
+  // Leaving the page would end a session, so history opens beside it instead.
+  historyLink.target = idle ? '' : '_blank';
+  historyLink.rel = idle ? '' : 'noopener';
+}
+
+// Opens the microphone and a connection; used by both Start and Resume.
+async function goLive(how, status, canResume) {
+  const g = ++gen;
+  phase = 'live';
   bubble = null;
-  usage.input = usage.output = 0;
-  showUsage();
   lastActivityAt = Date.now();
   lastLoudAt = 0;
   sending = false;
   preroll.length = 0;
-  talkBtn.disabled = true;
-  setStatus('Starting…');
+  render();
+  setStatus(status);
   try {
-    await startMic();
-    await connect();
+    await syncMic().catch((err) => { throw micProblem(err); });
+    if (g !== gen) return;
+    await connect(how);
   } catch (err) {
-    const msg = err.name === 'NotAllowedError'
-      ? 'Microphone blocked. Allow it in the browser address bar and try again.'
-      : err.message;
-    return stop(msg, true);
+    if (g === gen) fail(err, canResume);
   }
-  talkBtn.disabled = false;
-  talkBtn.textContent = 'Stop';
-  talkBtn.classList.add('on');
-  muteBtn.disabled = feedbackBtn.disabled = false;
-  muteBtn.textContent = 'Mute mic';
-  $('mode').disabled = $('accent').disabled = true;
+}
+
+function micProblem(err) {
+  return err.name === 'NotAllowedError'
+    ? new Problem('Microphone blocked. Allow it in the browser address bar and try again.',
+      'Microphone blocked. Allow it in the browser address bar and press Resume again.')
+    : new Problem('Could not open the microphone. Check that it is connected and try again.',
+      'Could not open the microphone. Check that it is connected and press Resume again.');
+}
+
+function clearLog() {
+  const empty = document.createElement('div');
+  empty.className = 'empty';
+  empty.textContent = 'Your conversation will appear here.';
+  logEl.replaceChildren(empty);
+}
+
+function start() {
+  usage = { input: 0, output: 0 };
+  convo = newConversation();
+  resumeHandle = null;
+  showUsage();
+  goLive('fresh', 'Starting…', false);
+}
+
+function resume() {
+  goLive(undefined, 'Resuming…', true);
+}
+
+// Leaves the given phase with nothing running: no socket, no audio, no microphone.
+function halt(next) {
+  phase = next;
+  gen++;
+  ready = false;
+  dropSocket();
+  stopPlayback();
+  syncMic();
+  bubble = null;
+  render();
+  save();
+}
+
+function pause() {
+  if (phase !== 'live') return;
+  if (!convo.shown) return stop(); // still starting: there is no conversation to come back to
+  halt('paused');
+  setStatus('Paused. Press Resume to continue.');
 }
 
 function stop(message = 'Session ended. Press “Start talking” for a new one.', isError = false) {
-  active = false;
-  ready = false;
-  const old = ws;
-  ws = null;
-  try { old?.close(); } catch {}
-  stopPlayback();
-  stopMic();
-  bubble = null;
-  talkBtn.disabled = false;
-  talkBtn.textContent = 'Start talking';
-  talkBtn.classList.remove('on');
-  muteBtn.disabled = feedbackBtn.disabled = true;
-  $('mode').disabled = $('accent').disabled = false;
+  halt('idle');
   setStatus(message, isError);
 }
 
-talkBtn.onclick = () => (active ? stop() : start());
-
-muteBtn.onclick = () => {
-  muted = !muted;
-  muteBtn.textContent = muted ? 'Unmute mic' : 'Mute mic';
-  if (muted && ready) ws?.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
-  lastSoundAt = Date.now();
-  setStatus(muted ? 'Mic muted.' : 'Listening — speak whenever you like.');
-};
+talkBtn.onclick = () => (phase === 'idle' ? start() : stop());
+pauseBtn.onclick = () => (phase === 'paused' ? resume() : pause());
+historyLink.onclick = () => pause();
 
 feedbackBtn.onclick = () => {
   if (!ready) return;

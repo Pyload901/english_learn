@@ -12,6 +12,8 @@ People sign in with an email and password. New accounts need an invite link, whi
 
 Accounts live in `data/db.json` (or `DATA_DIR`). Passwords are stored as salted scrypt hashes.
 
+Conversations are saved per person, one file each, under `conversations/` in the same data folder (the newest 200 are kept). Each person can re-read or delete their own on the **History** page.
+
 ## Run locally
 
 Needs Node 22 or newer.
@@ -34,12 +36,12 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 |---|---|
 | `GOOGLE_AI_STUDIO_API_KEY` | Gemini API key. Required. |
 | `APP_PASSWORD` | Invite code for the first admin account. Required on a public server. |
-| `DATA_DIR` | Folder for `db.json`. Defaults to `data` next to the app. |
+| `DATA_DIR` | Folder for `db.json` and the saved conversations. Defaults to `data` next to the app. |
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
 | `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
-| `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes). Default 40. |
+| `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |
 
-**In Docker, mount a volume on the data folder.** Without one, every deploy starts with an empty database and all accounts are lost. For example `-v english_data:/app/data`, or set `DATA_DIR` to wherever the volume is mounted. The image must include every `.js`, `.html` and `.css` file in the repository root.
+**In Docker, mount a volume on the data folder.** Without one, every deploy starts with an empty database and all accounts and saved conversations are lost. For example `-v english_data:/app/data`, or set `DATA_DIR` to wherever the volume is mounted. The image must include every `.js`, `.html` and `.css` file in the repository root.
 
 Without Docker, `deploy/english-tutor.service` is a systemd unit you can adapt.
 

@@ -29,8 +29,9 @@ const MODEL = process.env.LIVE_MODEL || 'gemini-4-live';
 const ADMIN_CODE = process.env.APP_PASSWORD || '';
 const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 500000);
 // Token counts are reported by the browser, so this second limit is counted
-// here on the server and cannot be skipped. One connection lasts about 10 minutes.
-const DAILY_CONNECTION_LIMIT = Number(process.env.DAILY_CONNECTION_LIMIT || 40);
+// here on the server and cannot be skipped. One connection lasts about 10 minutes,
+// and every Resume or automatic reconnect uses another one.
+const DAILY_CONNECTION_LIMIT = Number(process.env.DAILY_CONNECTION_LIMIT || 200);
 
 const SESSION_TTL_MS = 30 * 86400000;
 const LIMIT_MESSAGE = 'You have reached your limit for today. It resets at midnight UTC.';
@@ -138,12 +139,12 @@ async function sendFile(res, name, type) {
   res.end(body);
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes = 10000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 10000) throw new HttpError(413, 'Request too large.');
+    if (size > maxBytes) throw new HttpError(413, 'Request too large.');
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -174,9 +175,15 @@ function isDirectLocalRequest(req) {
   return loopback && !req.headers['x-forwarded-for'];
 }
 
+// A page says which account it was opened by. If someone else has since signed
+// in with the same browser, that page must not act (or save) as the new person.
+const WRONG_ACCOUNT = 'This browser is now signed in to a different account. Reload the page.';
+
 function requireUser(req) {
   const user = currentUser(req);
   if (!user) throw new HttpError(401, 'Please sign in.');
+  const opener = req.headers['x-account'];
+  if (opener && opener !== user.id) throw new HttpError(409, WRONG_ACCOUNT);
   return user;
 }
 
@@ -208,6 +215,42 @@ function parsePassword(value) {
   return password;
 }
 
+// ---------- conversations ----------
+// One message is everything a person says before the other speaks, which can be
+// minutes of talk. The body limit fits a full conversation of English text
+// (1000 messages of 6000 characters) with room to spare.
+const MAX_MESSAGES = 1000;
+const MAX_TEXT = 6000;
+const MAX_SAVE_BYTES = 9000000;
+const NO_CONVERSATION = 'Conversation not found.';
+
+// The id ends up in a file path. Anything that is not a UUID gets the same
+// answer as an id that does not exist.
+function conversationId(value) {
+  if (!db.isConversationId(value)) throw new HttpError(404, NO_CONVERSATION);
+  return value;
+}
+
+// Cuts to n characters without splitting an emoji (a surrogate pair) in half.
+const clip = (text, n) => Array.from(text.slice(0, n * 2)).slice(0, n).join('');
+
+function cleanMessages(value) {
+  if (!Array.isArray(value)) throw new HttpError(400, 'Messages must be a list.');
+  if (value.length > MAX_MESSAGES) throw new HttpError(400, `A conversation can have at most ${MAX_MESSAGES} messages.`);
+  const now = Date.now();
+  const messages = [];
+  for (const m of value) {
+    if (!m || (m.role !== 'me' && m.role !== 'tutor')) throw new HttpError(400, 'Each message must be from "me" or "tutor".');
+    if (typeof m.text !== 'string') throw new HttpError(400, 'Each message needs text.');
+    const text = clip(m.text.trim(), MAX_TEXT);
+    if (text) messages.push({ role: m.role, text, at: Number.isFinite(m.at) ? m.at : now });
+  }
+  return messages;
+}
+
+const shortText = (v) => (typeof v === 'string' ? clip(v.trim(), 40) : '');
+const tokenCount = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+
 // ---------- routes ----------
 const routes = {
   'GET /': async (req, res) => {
@@ -225,6 +268,11 @@ const routes = {
     if (!user) return redirect(res, '/login');
     if (!user.admin) return redirect(res, '/');
     await sendFile(res, 'admin.html', 'text/html');
+  },
+
+  'GET /history': async (req, res) => {
+    if (!currentUser(req)) return redirect(res, '/login');
+    await sendFile(res, 'history.html', 'text/html');
   },
 
   'GET /style.css': (req, res) => sendFile(res, 'style.css', 'text/css'),
@@ -283,7 +331,7 @@ const routes = {
 
   'GET /api/me': async (req, res) => {
     const user = requireUser(req);
-    sendJson(res, 200, { email: user.email, admin: user.admin, usage: usageSummary(user) });
+    sendJson(res, 200, { id: user.id, email: user.email, admin: user.admin, usage: usageSummary(user) });
   },
 
   'POST /token': async (req, res) => {
@@ -303,6 +351,48 @@ const routes = {
     const count = (v) => (Number.isInteger(v) && v >= 0 && v <= 5000000 ? v : 0);
     db.addUsage(user.id, { input: count(body.input), output: count(body.output) });
     sendJson(res, 200, usageSummary(user));
+  },
+
+  'POST /api/conversations/save': async (req, res) => {
+    const user = requireUser(req);
+    const body = await readJson(req, MAX_SAVE_BYTES);
+    const id = body.id == null || body.id === '' ? null : conversationId(body.id);
+    const messages = cleanMessages(body.messages);
+    if (!messages.length) throw new HttpError(400, 'Nothing to save.');
+
+    const saved = db.saveConversation(user.id, id, {
+      mode: shortText(body.mode), accent: shortText(body.accent), messages,
+      rev: Number.isFinite(body.rev) ? body.rev : null,
+      tokens: { input: tokenCount(body.tokens?.input), output: tokenCount(body.tokens?.output) },
+    });
+    sendJson(res, 200, { id: saved.id });
+  },
+
+  'GET /api/conversations': async (req, res) => {
+    const user = requireUser(req);
+    sendJson(res, 200, {
+      conversations: db.listConversations(user.id).slice(0, 200).map((c) => ({
+        id: c.id, startedAt: c.startedAt, updatedAt: c.updatedAt, mode: c.mode,
+        messageCount: c.messages.length,
+        preview: clip(String((c.messages.find((m) => m?.role === 'me') || c.messages[0])?.text ?? ''), 120),
+      })),
+    });
+  },
+
+  'GET /api/conversation': async (req, res) => {
+    const user = requireUser(req);
+    const id = conversationId(new URL(req.url, 'http://localhost').searchParams.get('id'));
+    const conversation = db.getConversation(user.id, id);
+    if (!conversation) throw new HttpError(404, NO_CONVERSATION);
+    const { userId, ...rest } = conversation;
+    sendJson(res, 200, rest);
+  },
+
+  'POST /api/conversations/delete': async (req, res) => {
+    const user = requireUser(req);
+    const body = await readJson(req);
+    db.deleteConversation(user.id, conversationId(body.id));
+    sendJson(res, 200, { ok: true });
   },
 
   'GET /api/admin': async (req, res) => {

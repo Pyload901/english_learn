@@ -1,13 +1,13 @@
-/* Shared by the sign-in and admin pages. */
+/* Shared by the sign-in, admin and history pages. */
 :root {
   color-scheme: light dark;
   --bg: #f6f5f1; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a65;
-  --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --danger: #b3402e;
+  --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --me: #e8f1ee; --danger: #b3402e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #161715; --panel: #1f201e; --text: #ecebe6; --muted: #9a9993;
-    --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --danger: #e5806f;
+    --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --me: #233330; --danger: #e5806f;
   }
 }
 * { box-sizing: border-box; }
@@ -52,3 +52,31 @@ td input { width: 120px; padding: 5px 8px; }
 td button { padding: 5px 10px; font-size: 13px; }
 td.wide { white-space: normal; word-break: break-all; }
 .empty { padding: 14px 12px; color: var(--muted); font-size: 14px; }
+
+/* history */
+button.danger { color: var(--danger); }
+.conv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.conv {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  color: inherit; text-decoration: none;
+}
+.conv:hover, .conv:focus-visible { border-color: var(--accent); }
+.conv-when { font-weight: 600; }
+.conv-meta { font-size: 13px; color: var(--muted); text-align: right; align-self: center; }
+.conv-preview {
+  grid-column: 1 / -1; font-size: 14px; color: var(--muted);
+  overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+}
+.conv-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+.conv-head h2 { margin: 0; }
+.conv-head p { margin: 2px 0 0; }
+.log { display: flex; flex-direction: column; gap: 10px; }
+.msg { padding: 10px 14px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.tutor { background: var(--panel); border: 1px solid var(--line); align-self: flex-start; }
+.msg.me { background: var(--me); align-self: flex-end; }
+.who { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+@media (max-width: 520px) {
+  .conv { grid-template-columns: 1fr; }
+  .conv-meta { text-align: left; }
+}
