@@ -10,13 +10,38 @@ People sign in with an email and password. New accounts need an invite link, whi
 - **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 500,000, resets at midnight UTC). An admin can change it per person or disable an account.
 - **Forgotten password:** there is no reset by email yet.
 
-Accounts live in `data/db.json` (or `DATA_DIR`). Passwords are stored as salted scrypt hashes.
+Passwords are stored as salted scrypt hashes.
 
-Conversations are saved per person, one file each, under `conversations/` in the same data folder (the newest 200 are kept). Each person can re-read or delete their own on the **History** page.
+Conversations are saved per person (the newest 200 are kept). Each person can re-read or delete their own on the **History** page.
+
+## Data
+
+Everything lives in a Postgres database: accounts, sessions, invites, daily usage and saved conversations. The app keeps no files of its own, so it can be redeployed, restarted or run as several copies without losing anything.
+
+### Changing the database
+
+The tables are defined in code, in `schema.js` ([Drizzle](https://orm.drizzle.team)). That file is the source of truth; nobody writes `CREATE TABLE` by hand.
+
+1. Edit `schema.js`.
+2. Run `npm run db:generate -- --name what_changed`. It compares the schema with the last migration and writes the difference as a new numbered file in `migrations/`. It does not touch any database.
+3. Read the new file, then commit it together with `schema.js`.
+
+When the app starts it applies the migrations its database has not seen yet, in order, each one once. So a deploy updates the database by itself, and every environment ends up with the same tables.
+
+Never edit or delete a migration that has shipped: write a new one. GitHub fails the check if `schema.js` and `migrations/` disagree.
+
+Older versions kept everything in JSON files under `data/` (or `DATA_DIR`). If that folder is still there and the database has no accounts, the app copies the accounts, sessions, invites, usage and conversations into the database the first time it starts, and leaves the files untouched.
+
+Back up the database, not the app. For example `pg_dump "$DATABASE_URL" > backup.sql`.
 
 ## Run locally
 
-Needs Node 22 or newer.
+Needs Node 22 or newer and a Postgres database. With Docker, this starts one that matches the `DATABASE_URL` in `.env.example`:
+
+```bash
+docker run -d --name english-db -e POSTGRES_PASSWORD=dev -p 5432:5432 \
+  -v english_db:/var/lib/postgresql/data postgres:17
+```
 
 ```bash
 cp .env.example .env    # then put your Gemini API key in it
@@ -25,6 +50,16 @@ npm start               # http://localhost:3000
 ```
 
 With `APP_PASSWORD` empty, the first account created from the same machine becomes the admin.
+
+### Tests
+
+`npm test` runs the server against a real database and checks accounts, invites, limits and saved conversations. It **erases everything** in the database it is given, so it reads a separate setting:
+
+```bash
+TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/english_test npm test
+```
+
+GitHub runs the same tests on every push.
 
 ## Deploy
 
@@ -36,12 +71,39 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 |---|---|
 | `GOOGLE_AI_STUDIO_API_KEY` | Gemini API key. Required. |
 | `APP_PASSWORD` | Invite code for the first admin account. Required on a public server. |
-| `DATA_DIR` | Folder for `db.json` and the saved conversations. Defaults to `data` next to the app. |
+| `DATABASE_URL` | Postgres connection string, `postgres://user:password@host:5432/database`. Required. For a hosted database that needs TLS, add `?sslmode=require`. |
+| `DATABASE_POOL_SIZE` | Most database connections one copy of the app opens. Default 10. |
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
 | `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |
 
-**In Docker, mount a volume on the data folder.** Without one, every deploy starts with an empty database and all accounts and saved conversations are lost. For example `-v english_data:/app/data`, or set `DATA_DIR` to wherever the volume is mounted. The image must include every `.js`, `.html` and `.css` file in the repository root.
+The image must include every `.js`, `.html` and `.css` file in the repository root **and the `migrations/` folder**; the app will not start without it. The app container needs no volume.
+
+**The database is what must survive.** Either use a hosted Postgres (Neon, Supabase, RDS and the like), or run Postgres in its own container with a volume and leave that container alone when the app is redeployed. With Docker Compose:
+
+```yaml
+services:
+  app:
+    build: .
+    env_file: .env          # DATABASE_URL=postgres://postgres:<password>@db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: <password>
+    volumes:
+      - english_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 10
+volumes:
+  english_db:
+```
+
+Do not publish the database port to the internet.
 
 Without Docker, `deploy/english-tutor.service` is a systemd unit you can adapt.
 
@@ -49,4 +111,4 @@ Without Docker, `deploy/english-tutor.service` is a systemd unit you can adapt.
 
 Every push to `main` fires a GitHub webhook (**Settings → Webhooks**) that tells the server to pull the new version and restart the app. There are no deploy secrets in this repository.
 
-GitHub Actions runs a quick check of the code on each push (`.github/workflows/ci.yml`). It does not deploy and does not block the webhook.
+GitHub Actions runs the tests on each push (`.github/workflows/ci.yml`). It does not deploy and does not block the webhook.

@@ -1,202 +1,344 @@
-// Small JSON-file store for accounts, sessions, invites and daily usage,
-// plus one file per saved conversation.
-// One process, a handful of users: every change is written to disk atomically.
-import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
+// Postgres store for accounts, sessions, invites, daily usage and saved conversations.
+// The tables are defined in schema.js; migrations/ is generated from it.
+// Nothing is kept in this process, so several copies of the app can share one database.
+import pg from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
+import { users, sessions, invites, usage, conversations } from './schema.js';
 
-const USAGE_DAYS_KEPT = 60;
 const CONVERSATIONS_KEPT = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MIGRATION_LOCK = 4201;
+const REGISTER_LOCK = 4202;
+const MIGRATIONS_FOLDER = fileURLToPath(new URL('migrations', import.meta.url));
 
-let file;
-let state;
-let conversationsDir;
+let pool;
+let db;
 
-export function open(dir) {
-  mkdirSync(dir, { recursive: true });
-  file = join(dir, 'db.json');
-  conversationsDir = join(dir, 'conversations');
-  try {
-    state = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (err) {
-    // A missing file is a fresh install. Anything else (bad JSON, no access)
-    // must stop the server rather than start empty and overwrite real data.
-    if (err.code !== 'ENOENT') throw err;
-    state = {};
-  }
-  state.users ??= [];
-  state.sessions ??= [];
-  state.invites ??= [];
-  state.usage ??= {};
-
-  const now = Date.now();
-  state.sessions = state.sessions.filter((s) => s.expiresAt > now);
-  const oldest = new Date(now - USAGE_DAYS_KEPT * 86400000).toISOString().slice(0, 10);
-  for (const key of Object.keys(state.usage)) {
-    if (key.slice(-10) < oldest) delete state.usage[key];
-  }
-  save();
-}
-
-function save() {
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-  renameSync(tmp, file);
-}
-
+const isUuid = (id) => typeof id === 'string' && UUID.test(id);
+export const isConversationId = isUuid;
 export const today = () => new Date().toISOString().slice(0, 10); // UTC day
 
-// ---------- users ----------
-export const userCount = () => state.users.length;
-export const hasAdmin = () => state.users.some((u) => u.admin);
-export const userById = (id) => state.users.find((u) => u.id === id) || null;
-export const userByEmail = (email) => state.users.find((u) => u.email === email) || null;
-export const allUsers = () => state.users;
+export async function open(connectionString) {
+  pool = new pg.Pool({ connectionString, max: Number(process.env.DATABASE_POOL_SIZE || 10) });
+  // A dropped idle connection must not take the whole server down.
+  pool.on('error', (err) => console.error('Database connection lost:', err.message));
+  db = drizzle(pool);
 
-export function createUser({ email, salt, hash, admin }) {
-  const user = {
-    id: randomUUID(), email, salt, hash, admin: Boolean(admin),
-    disabled: false, dailyLimit: null, createdAt: Date.now(),
-  };
-  state.users.push(user);
-  save();
-  return user;
+  // Apply the migrations this database has not seen yet. The lock makes two
+  // copies of the app starting together take turns.
+  const client = await pool.connect();
+  try {
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK]);
+    await migrate(drizzle(client), { migrationsFolder: MIGRATIONS_FOLDER });
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK]).catch(() => {});
+    client.release();
+  }
+  await deleteExpiredSessions();
 }
 
-export function updateUser(id, changes) {
-  const user = userById(id);
-  if (!user) return null;
-  Object.assign(user, changes);
-  if (user.disabled) state.sessions = state.sessions.filter((s) => s.userId !== id);
-  save();
-  return user;
+export const close = () => pool.end();
+
+// ---------- one-time move from the old JSON files ----------
+// Before Postgres, everything lived in <dir>/db.json and
+// <dir>/conversations/<userId>/<id>.json. If those files exist and the database
+// has no accounts yet, copy them in, all or nothing. The files are left as they are.
+// Returns what was copied, or null when there was nothing to do.
+export async function importFromFiles(dir) {
+  let old;
+  try {
+    old = JSON.parse(readFileSync(join(dir, 'db.json'), 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  const text = (v) => String(v ?? '').replaceAll('\u0000', '').toWellFormed();
+  const people = (old.users || []).filter((u) => isUuid(u.id));
+  const known = new Set(people.map((u) => u.id));
+  const knownOrNull = (id) => (known.has(id) ? id : null);
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK})`);
+    if ((await tx.select({ id: users.id }).from(users).limit(1)).length) return null;
+    const done = { users: 0, sessions: 0, invites: 0, usageDays: 0, conversations: 0 };
+
+    for (const u of people) {
+      await tx.insert(users).values({
+        id: u.id, email: text(u.email).trim().toLowerCase(), salt: u.salt, hash: u.hash,
+        admin: Boolean(u.admin), disabled: Boolean(u.disabled),
+        dailyLimit: Number.isInteger(u.dailyLimit) ? u.dailyLimit : null, createdAt: u.createdAt || Date.now(),
+      });
+      done.users += 1;
+    }
+    for (const s of old.sessions || []) {
+      if (!known.has(s.userId) || !(s.expiresAt > Date.now())) continue;
+      await tx.insert(sessions).values({ tokenHash: s.tokenHash, userId: s.userId, expiresAt: s.expiresAt });
+      done.sessions += 1;
+    }
+    for (const i of old.invites || []) {
+      await tx.insert(invites).values({
+        code: text(i.code), createdBy: knownOrNull(i.createdBy), createdAt: i.createdAt || Date.now(),
+        usedBy: knownOrNull(i.usedBy), usedAt: i.usedBy ? i.usedAt || i.createdAt || Date.now() : null,
+      });
+      done.invites += 1;
+    }
+    for (const [key, row] of Object.entries(old.usage || {})) {
+      const [userId, day] = key.split('|');
+      if (!known.has(userId) || !/^\d{4}-\d{2}-\d{2}$/.test(day || '')) continue;
+      await tx.insert(usage).values({
+        userId, day, input: row.input || 0, output: row.output || 0, connections: row.connections || 0,
+      });
+      done.usageDays += 1;
+    }
+    for (const userId of known) {
+      let names = [];
+      try { names = readdirSync(join(dir, 'conversations', userId)); } catch { /* this person saved nothing */ }
+      for (const name of names.filter((n) => n.endsWith('.json'))) {
+        let c;
+        try { c = JSON.parse(readFileSync(join(dir, 'conversations', userId, name), 'utf8')); } catch { continue; }
+        if (!isUuid(c?.id) || !Array.isArray(c.messages)) continue;
+        const messages = c.messages
+          .filter((m) => m && (m.role === 'me' || m.role === 'tutor') && typeof m.text === 'string')
+          .map((m) => ({ role: m.role, text: text(m.text), at: m.at }));
+        if (!messages.length) continue;
+        const first = (messages.find((m) => m.role === 'me') || messages[0]).text;
+        await tx.insert(conversations).values({
+          userId, id: c.id, startedAt: c.startedAt || Date.now(), updatedAt: c.updatedAt || c.startedAt || Date.now(),
+          mode: text(c.mode), accent: text(c.accent), messages, messageCount: messages.length,
+          preview: Array.from(first).slice(0, 120).join(''),
+          tokensInput: c.tokens?.input || 0, tokensOutput: c.tokens?.output || 0,
+          rev: Number.isFinite(c.rev) ? c.rev : null,
+        }).onConflictDoNothing();
+        done.conversations += 1;
+      }
+    }
+    return done;
+  });
+}
+
+// ---------- users ----------
+export async function userCount() {
+  const [row] = await db.select({ n: count() }).from(users);
+  return row.n;
+}
+
+export async function hasAdmin() {
+  const rows = await db.select({ id: users.id }).from(users).where(eq(users.admin, true)).limit(1);
+  return rows.length > 0;
+}
+
+export async function userById(id) {
+  if (!isUuid(id)) return null;
+  const [user] = await db.select().from(users).where(eq(users.id, id));
+  return user || null;
+}
+
+export async function userByEmail(email) {
+  const [user] = await db.select().from(users).where(eq(users.email, email));
+  return user || null;
+}
+
+// Everyone, oldest account first, with the tokens they have used today.
+export function usersWithUsage() {
+  return db
+    .select({
+      ...getTableColumns(users),
+      usedToday: sql`coalesce(${usage.input} + ${usage.output}, 0)`.mapWith(Number),
+    })
+    .from(users)
+    .leftJoin(usage, and(eq(usage.userId, users.id), eq(usage.day, today())))
+    .orderBy(asc(users.createdAt), asc(users.id));
+}
+
+// Creates an account in one step, so two people cannot use the same invite and
+// two requests cannot both become the first admin.
+//   via 'invite'      needs an unused invite code
+//   via 'first-admin' only while there is no admin
+//   via 'first-user'  only while there are no accounts at all
+// Returns { user } or { error: 'invite' | 'email' }.
+export function register({ email, salt, hash, via, inviteCode }) {
+  return db.transaction(async (tx) => {
+    const admin = via !== 'invite';
+    if (admin) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK})`);
+      const taken = await tx.select({ id: users.id }).from(users)
+        .where(via === 'first-admin' ? eq(users.admin, true) : undefined).limit(1);
+      if (taken.length) return { error: 'invite' };
+    } else {
+      const open = await tx.select({ code: invites.code }).from(invites)
+        .where(and(eq(invites.code, inviteCode), isNull(invites.usedAt))).for('update');
+      if (!open.length) return { error: 'invite' };
+    }
+
+    const [user] = await tx.insert(users)
+      .values({ id: randomUUID(), email, salt, hash, admin, createdAt: Date.now() })
+      .onConflictDoNothing({ target: users.email })
+      .returning();
+    if (!user) return { error: 'email' };
+
+    if (!admin) {
+      await tx.update(invites).set({ usedBy: user.id, usedAt: Date.now() }).where(eq(invites.code, inviteCode));
+    }
+    return { user };
+  });
+}
+
+// changes may hold disabled and/or dailyLimit (null means "use the default").
+// Disabling someone also signs them out everywhere.
+export async function updateUser(id, changes) {
+  if (!isUuid(id)) return;
+  const set = {};
+  if ('disabled' in changes) set.disabled = changes.disabled;
+  if ('dailyLimit' in changes) set.dailyLimit = changes.dailyLimit;
+  if (!Object.keys(set).length) return;
+  await db.transaction(async (tx) => {
+    await tx.update(users).set(set).where(eq(users.id, id));
+    if (set.disabled) await tx.delete(sessions).where(eq(sessions.userId, id));
+  });
 }
 
 // ---------- sessions ----------
-export function createSession(tokenHash, userId, ttlMs) {
-  state.sessions.push({ tokenHash, userId, expiresAt: Date.now() + ttlMs });
-  save();
+export async function createSession(tokenHash, userId, ttlMs) {
+  await db.insert(sessions).values({ tokenHash, userId, expiresAt: Date.now() + ttlMs });
 }
 
-export function findSession(tokenHash) {
-  const session = state.sessions.find((s) => s.tokenHash === tokenHash);
-  return session && session.expiresAt > Date.now() ? session : null;
+// The signed-in person for a session token, or null.
+export async function userBySession(tokenHash) {
+  const [user] = await db.select(getTableColumns(users))
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, Date.now())));
+  return user || null;
 }
 
-export function deleteSession(tokenHash) {
-  state.sessions = state.sessions.filter((s) => s.tokenHash !== tokenHash);
-  save();
+export async function deleteSession(tokenHash) {
+  await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+}
+
+export async function deleteExpiredSessions() {
+  await db.delete(sessions).where(lte(sessions.expiresAt, Date.now()));
 }
 
 // ---------- invites ----------
-export function createInvite(createdBy) {
-  const invite = { code: randomBytes(12).toString('base64url'), createdBy, createdAt: Date.now(), usedBy: null };
-  state.invites.push(invite);
-  save();
-  return invite;
+export async function createInvite(createdBy) {
+  const code = randomBytes(12).toString('base64url');
+  await db.insert(invites).values({ code, createdBy, createdAt: Date.now() });
+  return { code };
 }
 
-export const findInvite = (code) => state.invites.find((i) => i.code === code) || null;
-export const openInvites = () => state.invites.filter((i) => !i.usedBy);
+const unused = (code) => and(eq(invites.code, code), isNull(invites.usedAt));
 
-export function useInvite(code, userId) {
-  const invite = findInvite(code);
-  invite.usedBy = userId;
-  invite.usedAt = Date.now();
-  save();
+export async function inviteIsOpen(code) {
+  const rows = await db.select({ code: invites.code }).from(invites).where(unused(code));
+  return rows.length > 0;
 }
 
-export function deleteInvite(code) {
-  state.invites = state.invites.filter((i) => i.code !== code || i.usedBy);
-  save();
+export function openInvites() {
+  return db.select({ code: invites.code, createdAt: invites.createdAt }).from(invites)
+    .where(isNull(invites.usedAt)).orderBy(asc(invites.createdAt), asc(invites.code));
+}
+
+export async function deleteInvite(code) {
+  await db.delete(invites).where(unused(code));
 }
 
 // ---------- usage ----------
-export function usageToday(userId) {
-  return state.usage[`${userId}|${today()}`] || { input: 0, output: 0, connections: 0 };
+const counts = { input: usage.input, output: usage.output, connections: usage.connections };
+
+export async function usageToday(userId) {
+  const [row] = await db.select(counts).from(usage)
+    .where(and(eq(usage.userId, userId), eq(usage.day, today())));
+  return row || { input: 0, output: 0, connections: 0 };
 }
 
-export function addUsage(userId, { input = 0, output = 0, connections = 0 }) {
-  const key = `${userId}|${today()}`;
-  const row = (state.usage[key] ??= { input: 0, output: 0, connections: 0 });
-  row.input += input;
-  row.output += output;
-  row.connections += connections;
-  save();
+// Adds to today's row in one statement, so reports arriving together all count.
+export async function addUsage(userId, { input = 0, output = 0, connections = 0 }) {
+  const [row] = await db.insert(usage)
+    .values({ userId, day: today(), input, output, connections })
+    .onConflictDoUpdate({
+      target: [usage.userId, usage.day],
+      set: {
+        input: sql`${usage.input} + excluded.input`,
+        output: sql`${usage.output} + excluded.output`,
+        connections: sql`${usage.connections} + excluded.connections`,
+      },
+    })
+    .returning(counts);
   return row;
 }
 
 // ---------- conversations ----------
-// Transcripts are kept out of db.json, which is rewritten on every usage update:
-// conversations/<userId>/<conversationId>.json
+const mine = (userId, id) => and(eq(conversations.userId, userId), eq(conversations.id, id));
 
-export const isConversationId = (id) => typeof id === 'string' && UUID.test(id);
-
-// Both ids become part of a file path, so nothing but a UUID gets through.
-function conversationPath(userId, id) {
-  if (!isConversationId(userId) || !isConversationId(id)) return null;
-  return join(conversationsDir, userId, `${id}.json`);
+export async function getConversation(userId, id) {
+  if (!isUuid(userId) || !isUuid(id)) return null;
+  const [row] = await db.select().from(conversations).where(mine(userId, id));
+  if (!row) return null;
+  const { startedAt, updatedAt, mode, accent, messages, tokensInput, tokensOutput, rev } = row;
+  return { id, startedAt, updatedAt, mode, accent, messages, tokens: { input: tokensInput, output: tokensOutput }, rev };
 }
 
-function writeConversation(conversation) {
-  const path = conversationPath(conversation.userId, conversation.id);
-  mkdirSync(join(conversationsDir, conversation.userId), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(conversation), { mode: 0o600 });
-  renameSync(tmp, path);
-}
+const newestFirst = [desc(conversations.startedAt), asc(conversations.id)];
 
-// A missing, unreadable or damaged file counts as "no such conversation".
-export function getConversation(userId, id) {
-  const path = conversationPath(userId, id);
-  if (!path) return null;
-  try {
-    const c = JSON.parse(readFileSync(path, 'utf8'));
-    return c && c.id === id && c.userId === userId && Array.isArray(c.messages) ? c : null;
-  } catch {
-    return null;
-  }
-}
-
-// Newest start first.
-export function listConversations(userId) {
-  if (!isConversationId(userId)) return [];
-  let names;
-  try {
-    names = readdirSync(join(conversationsDir, userId));
-  } catch {
-    return [];
-  }
-  return names
-    .filter((name) => name.endsWith('.json'))
-    .map((name) => getConversation(userId, name.slice(0, -5)))
-    .filter(Boolean)
-    .sort((a, b) => b.startedAt - a.startedAt);
+// Newest start first, without the transcripts.
+export async function listConversations(userId) {
+  if (!isUuid(userId)) return [];
+  return db
+    .select({
+      id: conversations.id, startedAt: conversations.startedAt, updatedAt: conversations.updatedAt,
+      mode: conversations.mode, messageCount: conversations.messageCount, preview: conversations.preview,
+    })
+    .from(conversations)
+    .where(eq(conversations.userId, userId))
+    .orderBy(...newestFirst)
+    .limit(CONVERSATIONS_KEPT);
 }
 
 // The browser picks the id, so repeating a save whose reply was lost cannot
 // make a duplicate, and saving after a delete brings the conversation back.
-// Returns null only for an id that is not a UUID.
-export function saveConversation(userId, id, { mode, accent, messages, tokens, rev = null }) {
+// Returns the id, or null for an id that is not a UUID.
+export async function saveConversation(userId, id, { mode, accent, messages, preview, tokens, rev = null }) {
   id ??= randomUUID();
-  if (!conversationPath(userId, id)) return null;
+  if (!isUuid(userId) || !isUuid(id)) return null;
   const now = Date.now();
-  const existing = getConversation(userId, id);
-  // Saves can arrive out of order; rev counts up in the browser, so an older
-  // one that lands late must not replace a newer transcript.
-  if (existing && rev !== null && existing.rev > rev) return existing;
-  const conversation = existing
-    ? { ...existing, messages, tokens, rev, updatedAt: now }
-    : { id, userId, startedAt: now, updatedAt: now, mode, accent, messages, tokens, rev };
-  writeConversation(conversation);
-  if (!existing) {
-    for (const old of listConversations(userId).slice(CONVERSATIONS_KEPT)) deleteConversation(userId, old.id);
+  const [row] = await db.insert(conversations)
+    .values({
+      userId, id, startedAt: now, updatedAt: now, mode, accent, messages,
+      messageCount: messages.length, preview, tokensInput: tokens.input, tokensOutput: tokens.output, rev,
+    })
+    .onConflictDoUpdate({
+      target: [conversations.userId, conversations.id],
+      // The mode, accent and start time of an existing conversation are kept.
+      set: {
+        messages: sql`excluded.messages`,
+        messageCount: sql`excluded.message_count`,
+        preview: sql`excluded.preview`,
+        tokensInput: sql`excluded.tokens_input`,
+        tokensOutput: sql`excluded.tokens_output`,
+        rev: sql`excluded.rev`,
+        updatedAt: sql`excluded.updated_at`,
+      },
+      // Saves can arrive out of order; rev counts up in the browser, so an older
+      // one that lands late must not replace a newer transcript.
+      setWhere: sql`excluded.rev IS NULL OR ${conversations.rev} IS NULL OR ${conversations.rev} <= excluded.rev`,
+    })
+    .returning({ created: sql`(xmax = 0)`.mapWith(Boolean) });
+
+  if (row?.created) {
+    const extra = db.select({ id: conversations.id }).from(conversations)
+      .where(eq(conversations.userId, userId)).orderBy(...newestFirst).offset(CONVERSATIONS_KEPT);
+    await db.delete(conversations).where(and(eq(conversations.userId, userId), inArray(conversations.id, extra)));
   }
-  return conversation;
+  return id;
 }
 
-export function deleteConversation(userId, id) {
-  const path = conversationPath(userId, id);
-  if (path) rmSync(path, { force: true });
+export async function deleteConversation(userId, id) {
+  if (!isUuid(userId) || !isUuid(id)) return;
+  await db.delete(conversations).where(mine(userId, id));
 }

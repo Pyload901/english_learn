@@ -36,7 +36,17 @@ const DAILY_CONNECTION_LIMIT = Number(process.env.DAILY_CONNECTION_LIMIT || 200)
 const SESSION_TTL_MS = 30 * 86400000;
 const LIMIT_MESSAGE = 'You have reached your limit for today. It resets at midnight UTC.';
 
-db.open(process.env.DATA_DIR || new URL('data', import.meta.url).pathname);
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  console.error('Missing DATABASE_URL');
+  process.exit(1);
+}
+await db.open(DATABASE_URL);
+// Accounts and conversations from before Postgres, copied in once (see db.js).
+const imported = await db.importFromFiles(process.env.DATA_DIR || new URL('data', import.meta.url).pathname);
+if (imported) console.log('Copied the old data files into the database:', JSON.stringify(imported));
+// Expired sessions already count as signed out; this only clears them away.
+setInterval(() => db.deleteExpiredSessions().catch((err) => console.error(err)), 3600000).unref();
 
 const ai = new GoogleGenAI({ apiKey: API_KEY, httpOptions: { apiVersion: API_VERSION } });
 
@@ -72,12 +82,10 @@ function sessionCookieValue(req) {
   return /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '')?.[1] || null;
 }
 
-function currentUser(req) {
+async function currentUser(req) {
   const token = sessionCookieValue(req);
   if (!token) return null;
-  const session = db.findSession(sha256(token).toString('hex'));
-  if (!session) return null;
-  const user = db.userById(session.userId);
+  const user = await db.userBySession(sha256(token).toString('hex'));
   return user && !user.disabled ? user : null;
 }
 
@@ -86,14 +94,16 @@ function sessionCookie(req, value, maxAgeSeconds) {
   return `sid=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
-function startSession(req, user) {
+async function startSession(req, user) {
   const token = randomBytes(32).toString('base64url');
-  db.createSession(sha256(token).toString('hex'), user.id, SESSION_TTL_MS);
+  await db.createSession(sha256(token).toString('hex'), user.id, SESSION_TTL_MS);
   return sessionCookie(req, token, SESSION_TTL_MS / 1000);
 }
 
 // ---------- brute-force limits ----------
-// key -> { count, resetAt }. Kept in memory: a restart clears it, which is fine.
+// key -> { count, resetAt }. Kept in memory, so a restart clears it and each
+// copy of the app counts on its own. Move this to the database before running
+// more than one copy.
 const attempts = new Map();
 
 function tooManyAttempts(key, max) {
@@ -179,29 +189,32 @@ function isDirectLocalRequest(req) {
 // in with the same browser, that page must not act (or save) as the new person.
 const WRONG_ACCOUNT = 'This browser is now signed in to a different account. Reload the page.';
 
-function requireUser(req) {
-  const user = currentUser(req);
+async function requireUser(req) {
+  const user = await currentUser(req);
   if (!user) throw new HttpError(401, 'Please sign in.');
   const opener = req.headers['x-account'];
   if (opener && opener !== user.id) throw new HttpError(409, WRONG_ACCOUNT);
   return user;
 }
 
-function requireAdmin(req) {
-  const user = requireUser(req);
+async function requireAdmin(req) {
+  const user = await requireUser(req);
   if (!user.admin) throw new HttpError(403, 'Admins only.');
   return user;
 }
 
 const limitFor = (user) => user.dailyLimit ?? DAILY_TOKEN_LIMIT;
 
-function usageSummary(user) {
-  const use = db.usageToday(user.id);
+async function usageSummary(user) {
+  const use = await db.usageToday(user.id);
   return { used: use.input + use.output, limit: limitFor(user) };
 }
 
+// Postgres text cannot hold a NUL character or half of a surrogate pair.
+const plain = (value) => String(value ?? '').replaceAll('\u0000', '').toWellFormed();
+
 function parseEmail(value) {
-  const email = String(value || '').trim().toLowerCase();
+  const email = plain(value).trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new HttpError(400, 'Enter a valid email address.');
   }
@@ -224,8 +237,7 @@ const MAX_TEXT = 6000;
 const MAX_SAVE_BYTES = 9000000;
 const NO_CONVERSATION = 'Conversation not found.';
 
-// The id ends up in a file path. Anything that is not a UUID gets the same
-// answer as an id that does not exist.
+// Anything that is not a UUID gets the same answer as an id that does not exist.
 function conversationId(value) {
   if (!db.isConversationId(value)) throw new HttpError(404, NO_CONVERSATION);
   return value;
@@ -242,36 +254,38 @@ function cleanMessages(value) {
   for (const m of value) {
     if (!m || (m.role !== 'me' && m.role !== 'tutor')) throw new HttpError(400, 'Each message must be from "me" or "tutor".');
     if (typeof m.text !== 'string') throw new HttpError(400, 'Each message needs text.');
-    const text = clip(m.text.trim(), MAX_TEXT);
+    const text = clip(plain(m.text).trim(), MAX_TEXT);
     if (text) messages.push({ role: m.role, text, at: Number.isFinite(m.at) ? m.at : now });
   }
   return messages;
 }
 
-const shortText = (v) => (typeof v === 'string' ? clip(v.trim(), 40) : '');
+const shortText = (v) => (typeof v === 'string' ? clip(plain(v).trim(), 40) : '');
+// What the history list shows: the first thing the person said.
+const previewOf = (messages) => clip((messages.find((m) => m.role === 'me') || messages[0]).text, 120);
 const tokenCount = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
 
 // ---------- routes ----------
 const routes = {
   'GET /': async (req, res) => {
-    if (!currentUser(req)) return redirect(res, '/login');
+    if (!(await currentUser(req))) return redirect(res, '/login');
     await sendFile(res, 'index.html', 'text/html');
   },
 
   'GET /login': async (req, res) => {
-    if (currentUser(req)) return redirect(res, '/');
+    if (await currentUser(req)) return redirect(res, '/');
     await sendFile(res, 'login.html', 'text/html');
   },
 
   'GET /admin': async (req, res) => {
-    const user = currentUser(req);
+    const user = await currentUser(req);
     if (!user) return redirect(res, '/login');
     if (!user.admin) return redirect(res, '/');
     await sendFile(res, 'admin.html', 'text/html');
   },
 
   'GET /history': async (req, res) => {
-    if (!currentUser(req)) return redirect(res, '/login');
+    if (!(await currentUser(req))) return redirect(res, '/login');
     await sendFile(res, 'history.html', 'text/html');
   },
 
@@ -281,38 +295,37 @@ const routes = {
     const body = await readJson(req);
     const email = parseEmail(body.email);
     const password = parsePassword(body.password);
-    const code = String(body.invite || '').trim();
+    const code = plain(body.invite).trim();
 
     if (tooManyAttempts('invite', 20)) throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
+    const badInvite = () => {
+      recordFailure('invite');
+      return new HttpError(403, 'That invite code is not valid.');
+    };
 
-    let admin = false;
-    let invite = null;
-    if (!db.hasAdmin() && ADMIN_CODE && code && safeEqual(code, ADMIN_CODE)) {
-      admin = true;
-    } else if (!ADMIN_CODE && db.userCount() === 0 && isDirectLocalRequest(req)) {
-      admin = true; // local development with no APP_PASSWORD: first account is the admin
-    } else {
-      invite = code ? db.findInvite(code) : null;
-      if (!invite || invite.usedBy) {
-        recordFailure('invite');
-        throw new HttpError(403, 'That invite code is not valid.');
-      }
+    let via = 'invite';
+    if (ADMIN_CODE && code && safeEqual(code, ADMIN_CODE) && !(await db.hasAdmin())) {
+      via = 'first-admin';
+    } else if (!ADMIN_CODE && isDirectLocalRequest(req) && (await db.userCount()) === 0) {
+      via = 'first-user'; // local development with no APP_PASSWORD: first account is the admin
+    } else if (!code || !(await db.inviteIsOpen(code))) {
+      throw badInvite(); // checked before the slow password hash; register() checks again for real
     }
-    if (db.userByEmail(email)) throw new HttpError(409, 'An account with that email already exists.');
 
-    const user = db.createUser({ email, ...(await hashPassword(password)), admin });
-    if (invite) db.useInvite(invite.code, user.id);
-    sendJson(res, 200, { ok: true }, { 'Set-Cookie': startSession(req, user) });
+    const result = await db.register({ email, ...(await hashPassword(password)), via, inviteCode: code });
+    if (result.error === 'invite') throw badInvite();
+    if (result.error === 'email') throw new HttpError(409, 'An account with that email already exists.');
+    sendJson(res, 200, { ok: true }, { 'Set-Cookie': await startSession(req, result.user) });
   },
 
   'POST /api/login': async (req, res) => {
     const body = await readJson(req);
-    const email = String(body.email || '').trim().toLowerCase();
+    const email = plain(body.email).trim().toLowerCase();
     const password = String(body.password || '');
     const key = `login:${email}`;
     if (tooManyAttempts(key, 8)) throw new HttpError(429, 'Too many attempts. Try again in 15 minutes.');
 
-    const user = db.userByEmail(email);
+    const user = await db.userByEmail(email);
     // Hash even when the account does not exist, so timing does not reveal which emails are registered.
     const ok = (await passwordMatches(password, user || DUMMY_USER)) && Boolean(user) && !user.disabled;
     if (!ok) {
@@ -320,109 +333,103 @@ const routes = {
       throw new HttpError(401, 'Wrong email or password.');
     }
     attempts.delete(key);
-    sendJson(res, 200, { ok: true }, { 'Set-Cookie': startSession(req, user) });
+    sendJson(res, 200, { ok: true }, { 'Set-Cookie': await startSession(req, user) });
   },
 
   'POST /api/logout': async (req, res) => {
     const token = sessionCookieValue(req);
-    if (token) db.deleteSession(sha256(token).toString('hex'));
+    if (token) await db.deleteSession(sha256(token).toString('hex'));
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
   },
 
   'GET /api/me': async (req, res) => {
-    const user = requireUser(req);
-    sendJson(res, 200, { id: user.id, email: user.email, admin: user.admin, usage: usageSummary(user) });
+    const user = await requireUser(req);
+    sendJson(res, 200, { id: user.id, email: user.email, admin: user.admin, usage: await usageSummary(user) });
   },
 
   'POST /token': async (req, res) => {
-    const user = requireUser(req);
-    const use = db.usageToday(user.id);
+    const user = await requireUser(req);
+    const use = await db.usageToday(user.id);
     if (use.input + use.output >= limitFor(user) || use.connections >= DAILY_CONNECTION_LIMIT) {
       throw new HttpError(429, LIMIT_MESSAGE);
     }
     const token = await createLiveToken();
-    db.addUsage(user.id, { connections: 1 });
+    await db.addUsage(user.id, { connections: 1 });
     sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION });
   },
 
   'POST /api/usage': async (req, res) => {
-    const user = requireUser(req);
+    const user = await requireUser(req);
     const body = await readJson(req);
     const count = (v) => (Number.isInteger(v) && v >= 0 && v <= 5000000 ? v : 0);
-    db.addUsage(user.id, { input: count(body.input), output: count(body.output) });
-    sendJson(res, 200, usageSummary(user));
+    const use = await db.addUsage(user.id, { input: count(body.input), output: count(body.output) });
+    sendJson(res, 200, { used: use.input + use.output, limit: limitFor(user) });
   },
 
   'POST /api/conversations/save': async (req, res) => {
-    const user = requireUser(req);
+    const user = await requireUser(req);
     const body = await readJson(req, MAX_SAVE_BYTES);
     const id = body.id == null || body.id === '' ? null : conversationId(body.id);
     const messages = cleanMessages(body.messages);
     if (!messages.length) throw new HttpError(400, 'Nothing to save.');
 
-    const saved = db.saveConversation(user.id, id, {
-      mode: shortText(body.mode), accent: shortText(body.accent), messages,
+    const savedId = await db.saveConversation(user.id, id, {
+      mode: shortText(body.mode), accent: shortText(body.accent), messages, preview: previewOf(messages),
       rev: Number.isFinite(body.rev) ? body.rev : null,
       tokens: { input: tokenCount(body.tokens?.input), output: tokenCount(body.tokens?.output) },
     });
-    sendJson(res, 200, { id: saved.id });
+    sendJson(res, 200, { id: savedId });
   },
 
   'GET /api/conversations': async (req, res) => {
-    const user = requireUser(req);
-    sendJson(res, 200, {
-      conversations: db.listConversations(user.id).slice(0, 200).map((c) => ({
-        id: c.id, startedAt: c.startedAt, updatedAt: c.updatedAt, mode: c.mode,
-        messageCount: c.messages.length,
-        preview: clip(String((c.messages.find((m) => m?.role === 'me') || c.messages[0])?.text ?? ''), 120),
-      })),
-    });
+    const user = await requireUser(req);
+    sendJson(res, 200, { conversations: await db.listConversations(user.id) });
   },
 
   'GET /api/conversation': async (req, res) => {
-    const user = requireUser(req);
+    const user = await requireUser(req);
     const id = conversationId(new URL(req.url, 'http://localhost').searchParams.get('id'));
-    const conversation = db.getConversation(user.id, id);
+    const conversation = await db.getConversation(user.id, id);
     if (!conversation) throw new HttpError(404, NO_CONVERSATION);
-    const { userId, ...rest } = conversation;
-    sendJson(res, 200, rest);
+    sendJson(res, 200, conversation);
   },
 
   'POST /api/conversations/delete': async (req, res) => {
-    const user = requireUser(req);
+    const user = await requireUser(req);
     const body = await readJson(req);
-    db.deleteConversation(user.id, conversationId(body.id));
+    await db.deleteConversation(user.id, conversationId(body.id));
     sendJson(res, 200, { ok: true });
   },
 
   'GET /api/admin': async (req, res) => {
-    requireAdmin(req);
+    await requireAdmin(req);
+    const [users, invites] = await Promise.all([db.usersWithUsage(), db.openInvites()]);
     sendJson(res, 200, {
       defaultLimit: DAILY_TOKEN_LIMIT,
-      users: db.allUsers().map((u) => ({
+      users: users.map((u) => ({
         id: u.id, email: u.email, admin: u.admin, disabled: u.disabled,
-        dailyLimit: u.dailyLimit, usedToday: usageSummary(u).used, createdAt: u.createdAt,
+        dailyLimit: u.dailyLimit, usedToday: u.usedToday, createdAt: u.createdAt,
       })),
-      invites: db.openInvites().map((i) => ({ code: i.code, createdAt: i.createdAt })),
+      invites,
     });
   },
 
   'POST /api/admin/invite': async (req, res) => {
-    const admin = requireAdmin(req);
-    sendJson(res, 200, { code: db.createInvite(admin.id).code });
+    const admin = await requireAdmin(req);
+    sendJson(res, 200, { code: (await db.createInvite(admin.id)).code });
   },
 
   'POST /api/admin/invite/delete': async (req, res) => {
-    requireAdmin(req);
+    await requireAdmin(req);
     const body = await readJson(req);
-    db.deleteInvite(String(body.code || ''));
+    await db.deleteInvite(plain(body.code));
     sendJson(res, 200, { ok: true });
   },
 
   'POST /api/admin/user': async (req, res) => {
-    const admin = requireAdmin(req);
+    const admin = await requireAdmin(req);
     const body = await readJson(req);
-    const target = db.userById(String(body.id || ''));
+    const target = await db.userById(String(body.id || ''));
     if (!target) throw new HttpError(404, 'User not found.');
 
     const changes = {};
@@ -437,7 +444,7 @@ const routes = {
       }
       changes.dailyLimit = limit;
     }
-    db.updateUser(target.id, changes);
+    await db.updateUser(target.id, changes);
     sendJson(res, 200, { ok: true });
   },
 };
@@ -463,3 +470,12 @@ server.listen(PORT, HOST, () => {
     console.warn('APP_PASSWORD is not set: only a direct local request can create the first (admin) account.');
   }
 });
+
+// A deploy stops the old copy with SIGTERM: finish the requests in flight, then leave.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    server.close(() => db.close().finally(() => process.exit(0)));
+    server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 10000).unref();
+  });
+}
