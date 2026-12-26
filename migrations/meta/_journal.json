@@ -8,6 +8,20 @@
       "when": 1797304229153,
       "tag": "0000_initial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798255025354,
+      "tag": "0001_wooden_roland_deschain",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798256943643,
+      "tag": "0002_striped_vargas",
+      "breakpoints": true
     }
   ]
 }

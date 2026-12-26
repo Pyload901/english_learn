@@ -267,6 +267,82 @@ test('conversations: save, update, list, read, delete', async () => {
   assert.equal((await api('GET', '/api/conversations', { cookie: friend.cookie })).json.conversations.length, 1);
 });
 
+test('session summary: needs an account and a conversation of your own; none is written until asked', async () => {
+  const anna = await newPerson(admin.cookie, 'summary-anna');
+  const ben = await newPerson(admin.cookie, 'summary-ben');
+  const id = randomUUID();
+  const summary = (who, body) => api('POST', '/api/conversations/summary', { cookie: who?.cookie, body });
+
+  assert.equal((await summary(null, { id })).status, 401);
+  assert.equal((await summary(anna, { id })).status, 404, 'no such conversation');
+  assert.equal((await summary(anna, { id: 'not-an-id' })).status, 404);
+
+  // The learner never spoke: there is nothing to review, and the model is not asked.
+  await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id, messages: [{ role: 'tutor', text: 'Hello there.' }] } });
+  assert.equal((await summary(ben, { id })).status, 404, "someone else's conversation");
+  const empty = await summary(anna, { id });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.json.summary, { fixes: [], words: [], next: '', messageCount: 1 });
+
+  const row = (await api('GET', '/api/conversations', { cookie: anna.cookie })).json.conversations[0];
+  assert.equal(row.fixCount, null, 'no summary has been stored');
+  assert.equal((await api('GET', `/api/conversation?id=${id}`, { cookie: anna.cookie })).json.summary, null);
+});
+
+test('alerts: a welcome, practice nearly used and used up (once each), read one or all, each person their own', async () => {
+  const anna = await newPerson(admin.cookie, 'alerts-anna');
+  const ben = await newPerson(admin.cookie, 'alerts-ben');
+  const alerts = async (who) => (await api('GET', '/api/alerts', { cookie: who.cookie })).json.alerts;
+  const unread = async (who) => (await api('GET', '/api/me', { cookie: who.cookie })).json.unreadAlerts;
+  const use = (who, input) => api('POST', '/api/usage', { cookie: who.cookie, body: { input, output: 0 } });
+
+  assert.equal((await api('GET', '/api/alerts')).status, 401);
+  assert.equal((await api('GET', '/alerts')).status, 302);
+  assert.equal((await api('GET', '/alerts', { cookie: anna.cookie })).status, 200);
+
+  let list = await alerts(anna);
+  assert.deepEqual(list.map((a) => a.title), ['Welcome to English Tutor']);
+  assert.equal(list[0].read, false);
+  assert.equal(await unread(anna), 1);
+
+  // The limit in tests is 1000 tokens.
+  await use(anna, 500);
+  assert.equal((await alerts(anna)).length, 1, 'half used is not news');
+  await use(anna, 350);
+  await use(anna, 10);
+  assert.equal((await alerts(anna)).filter((a) => a.title.startsWith('Most of today')).length, 1, 'told once at 80%');
+  await use(anna, 200);
+  await use(anna, 200);
+  list = await alerts(anna);
+  assert.equal(list.filter((a) => a.title.startsWith('You have used all')).length, 1, 'told once at the limit');
+  assert.equal(list.length, 3);
+  assert.equal(await unread(anna), 3);
+
+  const read = (who, body) => api('POST', '/api/alerts/read', { cookie: who.cookie, body });
+  await read(ben, { id: list[0].id });
+  assert.equal(await unread(anna), 3, 'nobody else can read your alerts for you');
+  await read(anna, { id: list[0].id });
+  assert.equal(await unread(anna), 2);
+  await read(anna, { id: 'not-an-id' });
+  assert.equal(await unread(anna), 2);
+  await read(anna, {});
+  assert.equal(await unread(anna), 0);
+  assert.ok((await alerts(anna)).every((a) => a.read));
+
+  assert.equal(await unread(ben), 1, 'Ben still has only his welcome');
+
+  // A change made by an admin reaches the person it is about.
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, dailyLimit: 5000 } });
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, dailyLimit: 5000 } });
+  assert.equal((await alerts(ben)).filter((a) => a.title === 'Your daily practice was changed').length, 1, 'the same limit again is not a change');
+});
+
+test('the account page needs a signed-in person', async () => {
+  const friend = await newPerson(admin.cookie, 'account-page');
+  assert.equal((await api('GET', '/account')).status, 302);
+  assert.equal((await api('GET', '/account', { cookie: friend.cookie })).status, 200);
+});
+
 test('conversations: text the database cannot store as-is is cleaned, long text is cut', async () => {
   const friend = await newPerson(admin.cookie);
   const id = randomUUID();

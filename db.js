@@ -9,9 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { users, sessions, invites, usage, conversations } from './schema.js';
+import { users, sessions, invites, usage, conversations, alerts } from './schema.js';
 
 const CONVERSATIONS_KEPT = 200;
+const ALERTS_KEPT = 100;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MIGRATION_LOCK = 4201;
 const REGISTER_LOCK = 4202;
@@ -280,8 +281,15 @@ export async function getConversation(userId, id) {
   if (!isUuid(userId) || !isUuid(id)) return null;
   const [row] = await db.select().from(conversations).where(mine(userId, id));
   if (!row) return null;
-  const { startedAt, updatedAt, mode, accent, messages, tokensInput, tokensOutput, rev } = row;
-  return { id, startedAt, updatedAt, mode, accent, messages, tokens: { input: tokensInput, output: tokensOutput }, rev };
+  const { startedAt, updatedAt, mode, accent, messages, tokensInput, tokensOutput, rev, summary } = row;
+  return { id, startedAt, updatedAt, mode, accent, messages, tokens: { input: tokensInput, output: tokensOutput }, rev, summary };
+}
+
+// Keeps the written summary of a conversation. Nothing happens if the
+// conversation was deleted while the summary was being written.
+export async function saveSummary(userId, id, summary) {
+  if (!isUuid(userId) || !isUuid(id)) return;
+  await db.update(conversations).set({ summary }).where(mine(userId, id));
 }
 
 const newestFirst = [desc(conversations.startedAt), asc(conversations.id)];
@@ -293,6 +301,8 @@ export async function listConversations(userId) {
     .select({
       id: conversations.id, startedAt: conversations.startedAt, updatedAt: conversations.updatedAt,
       mode: conversations.mode, messageCount: conversations.messageCount, preview: conversations.preview,
+      // How many corrections the summary holds; null when there is no summary yet.
+      fixCount: sql`jsonb_array_length(${conversations.summary} -> 'fixes')`.mapWith(Number),
     })
     .from(conversations)
     .where(eq(conversations.userId, userId))
@@ -341,4 +351,45 @@ export async function saveConversation(userId, id, { mode, accent, messages, pre
 export async function deleteConversation(userId, id) {
   if (!isUuid(userId) || !isUuid(id)) return;
   await db.delete(conversations).where(mine(userId, id));
+}
+
+// ---------- alerts ----------
+// Writes an alert unless one with the same key exists for this person.
+// seen: the person is looking at the thing right now, so it is not news.
+export async function addAlert(userId, { key, title, body, link = null, action = null, seen = false }) {
+  if (!isUuid(userId)) return;
+  const now = Date.now();
+  const [row] = await db.insert(alerts)
+    .values({ id: randomUUID(), userId, key, title, body, link, action, createdAt: now, readAt: seen ? now : null })
+    .onConflictDoNothing({ target: [alerts.userId, alerts.key] })
+    .returning({ id: alerts.id });
+  if (!row) return;
+  const extra = db.select({ id: alerts.id }).from(alerts)
+    .where(eq(alerts.userId, userId)).orderBy(desc(alerts.createdAt), asc(alerts.id)).offset(ALERTS_KEPT);
+  await db.delete(alerts).where(and(eq(alerts.userId, userId), inArray(alerts.id, extra)));
+}
+
+// Newest first.
+export async function listAlerts(userId) {
+  if (!isUuid(userId)) return [];
+  return db
+    .select({
+      id: alerts.id, title: alerts.title, body: alerts.body, link: alerts.link, action: alerts.action,
+      createdAt: alerts.createdAt, read: sql`${alerts.readAt} IS NOT NULL`.mapWith(Boolean),
+    })
+    .from(alerts).where(eq(alerts.userId, userId))
+    .orderBy(desc(alerts.createdAt), asc(alerts.id)).limit(ALERTS_KEPT);
+}
+
+export async function unreadAlerts(userId) {
+  if (!isUuid(userId)) return 0;
+  const [row] = await db.select({ n: count() }).from(alerts).where(and(eq(alerts.userId, userId), isNull(alerts.readAt)));
+  return row.n;
+}
+
+// Marks one alert as read, or all of the person's when no id is given.
+export async function readAlerts(userId, id = null) {
+  if (!isUuid(userId) || (id !== null && !isUuid(id))) return;
+  await db.update(alerts).set({ readAt: Date.now() })
+    .where(and(eq(alerts.userId, userId), isNull(alerts.readAt), id === null ? undefined : eq(alerts.id, id)));
 }

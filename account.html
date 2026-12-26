@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Your account</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body { min-height: 100dvh; display: flex; flex-direction: column; }
+  .page { flex: 1; width: 100%; display: flex; flex-direction: column; }
+  .person { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-2); min-width: 0; }
+  .person b { display: block; font: 600 22px/28px var(--font-display); overflow: hidden; text-overflow: ellipsis; }
+  .spacer { flex: 1; min-height: var(--space-8); }
+  #logout { width: 100%; min-height: 56px; font-size: 16px; }
+</style>
+</head>
+<body>
+<main class="page narrow">
+  <div class="topbar">
+    <h1>Your account</h1>
+    <a class="btn small" href="/">Back to practice</a>
+  </div>
+  <div class="person">
+    <span class="avatar big" id="avatar" aria-hidden="true"></span>
+    <div style="min-width: 0"><b id="email"></b><span class="muted" id="role"></span></div>
+  </div>
+
+  <h2 class="section-title">Practice</h2>
+  <div class="rows">
+    <div class="row">
+      <span id="accent-label">Tutor accent</span>
+      <span class="seg" id="accent" role="group" aria-labelledby="accent-label">
+        <button type="button" data-accent="en-US">American</button>
+        <button type="button" data-accent="en-GB">British</button>
+      </span>
+    </div>
+    <label class="row" style="font: inherit; color: var(--ink)">
+      <span>Microphone</span>
+      <select id="mic"><option value="">Default microphone</option></select>
+    </label>
+    <div class="row">
+      <span>Daily challenge</span>
+      <span class="value" id="today"></span>
+    </div>
+  </div>
+  <p class="muted" id="mic-hint" hidden>Your microphones are listed here once you have allowed the microphone in a session.</p>
+
+  <h2 class="section-title">Your practice</h2>
+  <div class="rows">
+    <a class="row" href="/alerts"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216ZM48,184c7.7-13.24,16-43.92,16-80a64,64,0,1,1,128,0c0,36.05,8.28,66.73,16,80Z"/></svg>Alerts</span><span class="value" id="alerts-count"></span></a>
+    <a class="row" href="/history"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/></svg>History</span><span class="value" id="sessions"></span></a>
+    <a class="row" id="admin-link" href="/admin" hidden><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Zm-16.1-6.5a73.93,73.93,0,0,1,0,8.68,8,8,0,0,0,1.74,5.48l14.19,17.73a91.57,91.57,0,0,1-6.23,15L187,173.11a8,8,0,0,0-5.1,2.64,74.11,74.11,0,0,1-6.14,6.14,8,8,0,0,0-2.64,5.1l-2.51,22.58a91.32,91.32,0,0,1-15,6.23l-17.74-14.19a8,8,0,0,0-5-1.75h-.48a73.93,73.93,0,0,1-8.68,0,8,8,0,0,0-5.48,1.74L100.45,215.8a91.57,91.57,0,0,1-15-6.23L82.89,187a8,8,0,0,0-2.64-5.1,74.11,74.11,0,0,1-6.14-6.14,8,8,0,0,0-5.1-2.64L46.43,170.6a91.32,91.32,0,0,1-6.23-15l14.19-17.74a8,8,0,0,0,1.74-5.48,73.93,73.93,0,0,1,0-8.68,8,8,0,0,0-1.74-5.48L40.2,100.45a91.57,91.57,0,0,1,6.23-15L69,82.89a8,8,0,0,0,5.1-2.64,74.11,74.11,0,0,1,6.14-6.14A8,8,0,0,0,82.89,69L85.4,46.43a91.32,91.32,0,0,1,15-6.23l17.74,14.19a8,8,0,0,0,5.48,1.74,73.93,73.93,0,0,1,8.68,0,8,8,0,0,0,5.48-1.74L155.55,40.2a91.57,91.57,0,0,1,15,6.23L173.11,69a8,8,0,0,0,2.64,5.1,74.11,74.11,0,0,1,6.14,6.14,8,8,0,0,0,5.1,2.64l22.58,2.51a91.32,91.32,0,0,1,6.23,15l-14.19,17.74A8,8,0,0,0,199.87,123.66Z"/></svg>Admin</span><span class="value">Invites and people</span></a>
+  </div>
+
+  <div class="error" id="error" role="alert"></div>
+  <div class="spacer"></div>
+  <button class="outline" id="logout" type="button"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M120,216a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V40a8,8,0,0,1,8-8h64a8,8,0,0,1,0,16H56V208h56A8,8,0,0,1,120,216Zm109.66-93.66-40-40a8,8,0,0,0-11.32,11.32L204.69,120H112a8,8,0,0,0,0,16h92.69l-26.35,26.34a8,8,0,0,0,11.32,11.32l40-40A8,8,0,0,0,229.66,122.34Z"/></svg>Sign out</button>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// Accent and microphone are kept in this browser; the practice page reads them.
+const ACCENTS = ['en-US', 'en-GB'];
+function showAccent() {
+  const now = ACCENTS.includes(localStorage.getItem('accent')) ? localStorage.getItem('accent') : 'en-US';
+  for (const b of $('accent').children) b.setAttribute('aria-pressed', String(b.dataset.accent === now));
+}
+for (const b of $('accent').children) b.onclick = () => { localStorage.setItem('accent', b.dataset.accent); showAccent(); };
+showAccent();
+
+// Browsers only name the microphones after the person has allowed one.
+async function showMics() {
+  const mic = $('mic');
+  let inputs = [];
+  try {
+    inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId && d.label);
+  } catch {}
+  $('mic-hint').hidden = inputs.length > 0;
+  const saved = localStorage.getItem('micId') || '';
+  mic.replaceChildren(new Option('Default microphone', ''), ...inputs.map((d) => new Option(d.label, d.deviceId)));
+  mic.value = inputs.some((d) => d.deviceId === saved) ? saved : '';
+}
+$('mic').onchange = () => {
+  const mic = $('mic');
+  if (mic.value) {
+    localStorage.setItem('micId', mic.value);
+    localStorage.setItem('micName', mic.selectedOptions[0].textContent);
+  } else {
+    localStorage.removeItem('micId');
+    localStorage.removeItem('micName');
+  }
+};
+showMics();
+
+function initials(email) {
+  const parts = String(email).split('@')[0].split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const two = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] || '?').slice(0, 2);
+  return two.toUpperCase();
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/me');
+    if (res.status === 401) return void (location.href = '/login');
+    if (!res.ok) throw new Error();
+    const me = await res.json();
+    $('avatar').textContent = initials(me.email);
+    $('email').textContent = me.email;
+    $('role').textContent = me.admin ? 'Admin' : '';
+    $('admin-link').hidden = !me.admin;
+    $('alerts-count').textContent = me.unreadAlerts ? `${me.unreadAlerts} new` : '';
+    const share = me.usage.limit ? Math.min(100, Math.round((me.usage.used / me.usage.limit) * 100)) : 0;
+    $('today').textContent = `${share}% of today used`;
+    const list = await (await fetch('/api/conversations')).json();
+    const n = list.conversations.length;
+    $('sessions').textContent = `${n} ${n === 1 ? 'session' : 'sessions'}`;
+  } catch {
+    $('error').textContent = 'Could not load your account. Check your connection and reload the page.';
+  }
+}
+load();
+
+$('logout').onclick = async () => {
+  $('logout').disabled = true;
+  try {
+    await fetch('/api/logout', { method: 'POST' });
+  } catch {
+    $('logout').disabled = false;
+    $('error').textContent = 'Could not reach the server. Check your connection and try again.';
+    return;
+  }
+  location.href = '/login';
+};
+</script>
+</body>
+</html>
