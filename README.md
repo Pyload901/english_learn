@@ -1,6 +1,13 @@
 # English Tutor
 
-A one-page web app for practising spoken English with a voice tutor on the Gemini Live API. Open the page, press **Start talking**, and speak.
+A web app for practising spoken English with a voice tutor on the Gemini Live API. Open the page, tap what you want to practise, and speak.
+
+- **Home:** choose a practice; tapping it starts the session. The first time, a screen explains the microphone before the browser asks for it.
+- **Conversation:** pause, resume, ask for feedback, end the session.
+- **Session summary:** ending a session opens its written summary: what to fix, words picked up, what to practise next, and the conversation itself. It is written once by a text model (`SUMMARY_MODEL`) and kept; its tokens count toward the person's day.
+- **History:** every session, each opening its summary.
+- **Alerts:** the bell on Home. The app writes an alert when a summary is ready, when 80% of the day's practice is used, when it is all used, and when an admin changes the person's daily limit. New accounts get a welcome.
+- **Your account:** tutor accent, microphone, sign out. Accent and microphone are kept in the browser, not in the account.
 
 ## Accounts
 
@@ -75,9 +82,10 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 | `DATABASE_POOL_SIZE` | Most database connections one copy of the app opens. Default 10. |
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
 | `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
+| `SUMMARY_MODEL` | Text model that writes session summaries (default `gemini-flash-lite-latest`). |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |
 
-The image must include every `.js`, `.html` and `.css` file in the repository root **and the `migrations/` folder**; the app will not start without it. The app container needs no volume.
+The image must include every `.js`, `.html` and `.css` file in the repository root, **the `migrations/` folder** (the app will not start without it) and the `fonts/` folder (without it the pages fall back to the system font). The app container needs no volume.
 
 **The database is what must survive.** Either use a hosted Postgres (Neon, Supabase, RDS and the like), or run Postgres in its own container with a volume and leave that container alone when the app is redeployed. With Docker Compose:
 
@@ -112,3 +120,10 @@ Without Docker, `deploy/english-tutor.service` is a systemd unit you can adapt.
 Every push to `main` fires a GitHub webhook (**Settings → Webhooks**) that tells the server to pull the new version and restart the app. There are no deploy secrets in this repository.
 
 GitHub Actions runs the tests on each push (`.github/workflows/ci.yml`). It does not deploy and does not block the webhook.
+
+## Look and credits
+
+Colours, type, spacing and shapes are defined once, as CSS variables at the top of `style.css`, and every page uses them. The main rules: one main button per screen, every control is a pill, areas are separated by tone and not by lines, yellow is only for corrections and coral is the tutor's voice.
+
+- Fonts: [Figtree](https://github.com/erikdkennedy/figtree) and [Gabarito](https://github.com/naipefoundry/gabarito), served from `fonts/` under the SIL Open Font License (texts in that folder).
+- Icons: [Phosphor Icons](https://phosphoricons.com), copyright (c) 2023 Phosphor Icons, MIT License, pasted into the pages as SVG.

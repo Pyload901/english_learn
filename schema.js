@@ -7,7 +7,7 @@
 // Times are milliseconds since 1970; token counts stay far below 2^53, so
 // bigint columns are read as plain numbers.
 import {
-  pgTable, uuid, text, boolean, integer, bigint, date, jsonb, doublePrecision, primaryKey, index,
+  pgTable, uuid, text, boolean, integer, bigint, date, jsonb, doublePrecision, primaryKey, index, uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 const ms = (name) => bigint(name, { mode: 'number' });
@@ -65,7 +65,28 @@ export const conversations = pgTable('conversations', {
   tokensInput: ms('tokens_input').notNull().default(0),
   tokensOutput: ms('tokens_output').notNull().default(0),
   rev: doublePrecision('rev'), // counts up in the browser; see saveConversation
+  // Written after the session: { fixes: [{ said, better, why }], words: [], next, messageCount }.
+  // null until someone asks for it; messageCount says which transcript it was made from.
+  summary: jsonb('summary'),
 }, (t) => [
   primaryKey({ columns: [t.userId, t.id] }),
   index('conversations_recent').on(t.userId, t.startedAt.desc()),
+]);
+
+// Things the app tells a person: a summary is ready, the day's practice is
+// nearly used. key stops the same alert being written twice (one "limit
+// reached" per day, one "summary ready" per conversation).
+export const alerts = pgTable('alerts', {
+  id: uuid('id').primaryKey(),
+  userId: person('user_id').notNull(),
+  key: text('key').notNull(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  link: text('link'),        // a path inside the app, or null
+  action: text('action'),    // the label of the button that opens link
+  createdAt: ms('created_at').notNull(),
+  readAt: ms('read_at'),     // null: not seen yet
+}, (t) => [
+  uniqueIndex('alerts_once').on(t.userId, t.key),
+  index('alerts_recent').on(t.userId, t.createdAt.desc()),
 ]);

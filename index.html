@@ -4,131 +4,167 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>English Tutor</title>
+<link rel="stylesheet" href="/style.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg: #f6f5f1; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a65;
-    --line: #e2e0d8; --accent: #1f6f5c; --accent-text: #ffffff; --me: #e8f1ee; --danger: #b3402e; --danger-text: #ffffff;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #161715; --panel: #1f201e; --text: #ecebe6; --muted: #9a9993;
-      --line: #32332f; --accent: #4fb39a; --accent-text: #0e1513; --me: #233330; --danger: #e5806f; --danger-text: #1d0d09;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    display: flex; flex-direction: column; height: 100dvh;
-  }
-  header { padding: 20px 20px 12px; max-width: 760px; width: 100%; margin: 0 auto; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; white-space: nowrap; }
-  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
-  .account { font-size: 13px; color: var(--muted); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; justify-content: flex-end; }
-  .account a, .account button { color: var(--accent); font-size: 13px; }
-  .account button { border: 0; background: none; padding: 0; text-decoration: underline; }
-  .controls, .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
-  .actions { margin-top: 10px; }
-  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
-  select, button {
-    font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel);
-    border-radius: 8px; padding: 8px 12px;
-  }
-  button { cursor: pointer; }
-  button:disabled, select:disabled { opacity: 0.5; cursor: default; }
-  #talk { background: var(--accent); color: var(--accent-text); border-color: transparent; font-weight: 600; min-width: 150px; }
-  #talk.on { background: var(--danger); color: var(--danger-text); }
-  #pause { min-width: 92px; }
-  #pause.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; font-weight: 600; }
-  #status { margin-top: 10px; font-size: 14px; color: var(--muted); min-height: 21px; }
-  #status.err { color: var(--danger); }
-  body[data-phase="paused"] #status { border-left: 3px solid var(--accent); padding-left: 9px; }
-  body[data-phase="paused"] #status:not(.err) { color: var(--text); font-weight: 600; }
-  main { flex: 1; overflow-y: auto; }
-  #log { max-width: 760px; margin: 0 auto; padding: 8px 20px 32px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { padding: 10px 14px; border-radius: 12px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg.tutor { background: var(--panel); border: 1px solid var(--line); align-self: flex-start; }
-  .msg.me { background: var(--me); align-self: flex-end; }
-  .who { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  .empty { color: var(--muted); padding: 24px 0; }
-  #mic { max-width: 260px; }
-  #usage { margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  #meter { margin-top: 8px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-  #level { height: 100%; width: 0; background: var(--accent); transition: width 80ms linear; }
-  #save-note { margin-top: 4px; font-size: 12px; color: var(--danger); }
+  /* Three screens in one page, one at a time: choose what to practise, allow the
+     microphone (first time only), and the conversation itself. */
+  body { height: 100dvh; }
+  .view { display: none; flex-direction: column; height: 100%; width: 100%; max-width: 640px; margin: 0 auto; }
+  body[data-view="home"] #home, body[data-view="primer"] #primer, body[data-view="session"] #session { display: flex; }
 
-  /* Phones, upright or on their side: keep the controls short so the conversation has room. */
-  @media (max-width: 520px), (max-height: 480px) {
-    header { padding: 10px 16px 8px; }
-    .top { margin-bottom: 6px; }
-    label { gap: 2px; }
-    #who { display: none; }
-    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .controls label:last-child { grid-column: 1 / -1; }
-    select { width: 100%; min-height: 40px; }
-    #mic { max-width: none; }
-    .actions { gap: 8px; margin-top: 8px; }
-    .actions button { min-height: 40px; padding: 8px 10px; white-space: nowrap; flex: 1; }
-    #talk { flex-basis: 100%; min-width: 0; }
-    .account { flex-wrap: nowrap; gap: 10px; white-space: nowrap; }
-    .account a, .account button { padding: 10px 0; margin: -10px 0; }
-    #status { margin-top: 8px; }
-    #meter, #usage { margin-top: 6px; }
-    #usage .detail { display: none; }
-    #log { padding: 8px 16px 24px; }
+  /* ---------- home ---------- */
+  #home { padding: var(--space-4); gap: var(--space-4); overflow-y: auto; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
+  .top h1 { margin: 0; white-space: nowrap; }
+  .top nav { display: flex; align-items: center; gap: var(--space-1); }
+  .goal { background: var(--surface-container); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4) 14px; display: grid; gap: var(--space-2); }
+  .goal-line { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); font: 600 14px/20px var(--font-sans); }
+  .goal-line span:last-child { font-weight: 400; font-size: 13px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .ask { font: 600 28px/34px var(--font-display); letter-spacing: -0.01em; margin: 0; max-width: 14em; text-wrap: balance; }
+  .modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .mode {
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: var(--space-2);
+    min-height: 0; padding: var(--space-3) 14px 14px; border-radius: var(--radius-md);
+    background: var(--surface-container); text-align: left; font-weight: 400;
   }
-  @media (max-height: 480px) and (min-width: 560px) {
-    body { flex-direction: row; }
-    header { flex: none; width: 360px; margin: 0; overflow-y: auto; }
-    main { min-width: 0; }
+  .mode:hover:not(:disabled) { background: var(--surface-high); }
+  .mode .shape { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; }
+  .mode b { display: block; font: 600 16px/24px var(--font-sans); }
+  .mode small { display: block; font: 13px/18px var(--font-sans); color: var(--ink-muted); }
+  .setup { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+  .notice { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--surface-container); font-size: 14px; line-height: 20px; }
+  .notice.err { color: var(--danger); }
+
+  /* ---------- microphone, first time ---------- */
+  #primer { padding: var(--space-4); }
+  #primer .skip { align-self: flex-end; }
+  .primer-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-6); text-align: center; }
+  .primer-orb { width: 168px; aspect-ratio: 1; border-radius: var(--radius-full); background: var(--primary-container); display: grid; place-items: center; }
+  .primer-orb span { width: 112px; aspect-ratio: 1; border-radius: var(--radius-full); background: var(--primary); color: var(--on-primary); display: grid; place-items: center; }
+  .primer-orb .icon { width: 44px; height: 44px; }
+  .primer-body h2 { font: 600 28px/34px var(--font-display); letter-spacing: -0.01em; margin: 0; max-width: 10em; text-wrap: balance; }
+  .primer-body p { margin: 0; max-width: 34ch; color: var(--ink-muted); }
+
+  /* ---------- the conversation ---------- */
+  #session > header, .stage, #session > footer { flex: none; padding: 0 var(--space-4); }
+  #session > header { padding-top: var(--space-4); display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); min-height: 62px; }
+  #session h1 { margin: 0; font-size: 20px; line-height: 28px; }
+  #s-meta { font-size: 13px; line-height: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  /* the voice: green and following the microphone while you speak, coral and flowing while the tutor does */
+  .stage { display: grid; justify-items: center; gap: var(--space-3); padding-top: var(--space-6); padding-bottom: var(--space-4); text-align: center; }
+  #orb { --level: 0; position: relative; width: clamp(88px, 18dvh, 168px); aspect-ratio: 1; }
+  #orb span { position: absolute; border-radius: var(--radius-full); }
+  .halo { inset: 0; background: var(--surface-high); transition: background-color 300ms ease-out, transform 120ms linear; }
+  .core { inset: 17%; background: var(--outline); transition: background-color 300ms ease-out, transform 90ms linear; display: grid; place-items: center; color: var(--surface); }
+  .core .icon { width: 36%; height: 36%; display: none; }
+  body[data-phase="paused"] .core { background: var(--ink-muted); }
+  body[data-phase="paused"] .core .icon { display: block; }
+  body[data-voice="you"] .halo { background: var(--primary-container); transform: scale(calc(0.92 + var(--level) * 0.1)); }
+  body[data-voice="you"] .core { background: var(--primary); transform: scale(calc(0.9 + var(--level) * 0.22)); }
+  body[data-voice="tutor"] .halo { background: var(--sun-container); animation: breathe 2.2s ease-in-out infinite; }
+  body[data-voice="tutor"] .core { background: var(--coral); animation: morph 2.4s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { transform: scale(0.92); } 50% { transform: scale(1.04); } }
+  @keyframes morph {
+    0%, 100% { border-radius: 50%; transform: rotate(0deg); }
+    33% { border-radius: 58% 42% 46% 54% / 46% 56% 44% 54%; transform: rotate(8deg); }
+    66% { border-radius: 44% 56% 58% 42% / 56% 44% 56% 44%; transform: rotate(-6deg); }
+  }
+  #status { font: 600 14px/20px var(--font-sans); color: var(--ink-muted); min-height: 20px; max-width: 46ch; text-wrap: balance; }
+  #status.err { color: var(--danger); }
+  body[data-phase="paused"] #status:not(.err) { color: var(--ink); }
+  #save-note { font-size: 12px; line-height: 16px; color: var(--danger); }
+
+  main { flex: 1; min-height: 0; overflow-y: auto; }
+  #log { padding: var(--space-2) var(--space-4) var(--space-6); }
+  #log .empty { align-self: center; text-align: center; }
+
+  #session > footer { padding-bottom: var(--space-4); }
+  .bar { display: flex; gap: var(--space-2); padding: var(--space-3); background: var(--surface-container); border-radius: var(--radius-xl); }
+  .bar button { min-height: 56px; padding: 0 20px; white-space: nowrap; }
+  .bar button.primary { flex: 1; font-size: 16px; }
+  /* While it runs, ending is up in the corner, out of the thumb's way. Paused, it sits next to Resume. */
+  body[data-phase="paused"] #end, body[data-phase="paused"] #feedback, body:not([data-phase="paused"]) #end-paused { display: none; }
+  body[data-phase="paused"] .i-pause, body:not([data-phase="paused"]) .i-play { display: none; }
+
+  @media (min-width: 600px) { .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 520px) {
+    .stage { padding-top: var(--space-4); padding-bottom: var(--space-3); }
+    .msg { font-size: 16px; line-height: 24px; }
+  }
+  /* A phone on its side: the conversation needs the height more than the orb does. */
+  @media (max-height: 480px) {
+    #orb { display: none; }
+    .stage { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+    .bar { padding: var(--space-2); }
+    .bar button { min-height: 44px; }
   }
 </style>
 </head>
-<body>
-<header>
+<body data-view="home" data-phase="idle" data-voice="idle">
+
+<section class="view" id="home">
   <div class="top">
     <h1>English Tutor</h1>
-    <div class="account">
-      <span id="who"></span>
-      <a id="history-link" href="/history">History</a>
-      <a id="admin-link" href="/admin" hidden>Admin</a>
-      <button id="logout" type="button">Sign out</button>
+    <nav>
+      <a class="round" href="/history" aria-label="History"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/></svg></a>
+      <a class="round" id="admin-link" href="/admin" aria-label="Admin" hidden><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Zm-16.1-6.5a73.93,73.93,0,0,1,0,8.68,8,8,0,0,0,1.74,5.48l14.19,17.73a91.57,91.57,0,0,1-6.23,15L187,173.11a8,8,0,0,0-5.1,2.64,74.11,74.11,0,0,1-6.14,6.14,8,8,0,0,0-2.64,5.1l-2.51,22.58a91.32,91.32,0,0,1-15,6.23l-17.74-14.19a8,8,0,0,0-5-1.75h-.48a73.93,73.93,0,0,1-8.68,0,8,8,0,0,0-5.48,1.74L100.45,215.8a91.57,91.57,0,0,1-15-6.23L82.89,187a8,8,0,0,0-2.64-5.1,74.11,74.11,0,0,1-6.14-6.14,8,8,0,0,0-5.1-2.64L46.43,170.6a91.32,91.32,0,0,1-6.23-15l14.19-17.74a8,8,0,0,0,1.74-5.48,73.93,73.93,0,0,1,0-8.68,8,8,0,0,0-1.74-5.48L40.2,100.45a91.57,91.57,0,0,1,6.23-15L69,82.89a8,8,0,0,0,5.1-2.64,74.11,74.11,0,0,1,6.14-6.14A8,8,0,0,0,82.89,69L85.4,46.43a91.32,91.32,0,0,1,15-6.23l17.74,14.19a8,8,0,0,0,5.48,1.74,73.93,73.93,0,0,1,8.68,0,8,8,0,0,0,5.48-1.74L155.55,40.2a91.57,91.57,0,0,1,15,6.23L173.11,69a8,8,0,0,0,2.64,5.1,74.11,74.11,0,0,1,6.14,6.14,8,8,0,0,0,5.1,2.64l22.58,2.51a91.32,91.32,0,0,1,6.23,15l-14.19,17.74A8,8,0,0,0,199.87,123.66Z"/></svg></a>
+      <a class="round bell" id="alerts-link" href="/alerts" aria-label="Alerts"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216ZM48,184c7.7-13.24,16-43.92,16-80a64,64,0,1,1,128,0c0,36.05,8.28,66.73,16,80Z"/></svg><span class="dot" id="alerts-dot" hidden></span></a>
+      <a class="round" href="/account" aria-label="Your account"><span class="avatar" id="avatar"></span></a>
+    </nav>
+  </div>
+  <div class="goal">
+    <div class="goal-line"><span id="goal-label">Daily challenge</span><span id="goal-text"></span></div>
+    <div class="meter" id="goal-bar" role="progressbar" aria-labelledby="goal-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+  </div>
+  <p class="notice" id="home-note" role="alert" hidden></p>
+  <h2 class="ask">What do you want to practise today?</h2>
+  <div class="modes" id="modes">
+    <button class="mode" type="button" data-mode="chat"><span class="shape" aria-hidden="true"><span style="width: 32px; height: 32px; border-radius: 999px; background: var(--primary)"></span></span><span><b>Free conversation</b><small>Talk about anything. Light corrections.</small></span></button>
+    <button class="mode" type="button" data-mode="strict"><span class="shape" aria-hidden="true"><span style="width: 40px; height: 20px; border-radius: 999px; background: var(--sun)"></span></span><span><b>Strict corrections</b><small>Every mistake caught, then repeated.</small></span></button>
+    <button class="mode" type="button" data-mode="pron"><span class="shape" aria-hidden="true"><span style="width: 36px; height: 18px; border-radius: 36px 36px 0 0; background: var(--coral)"></span></span><span><b>Pronunciation</b><small>Sounds, stress and rhythm.</small></span></button>
+    <button class="mode" type="button" data-mode="work"><span class="shape" aria-hidden="true"><span style="width: 30px; height: 30px; border-radius: 10px; background: var(--ink)"></span></span><span><b>Work &amp; meetings</b><small>Phrases people use at the office.</small></span></button>
+    <button class="mode" type="button" data-mode="interview"><span class="shape" aria-hidden="true"><span style="width: 18px; height: 36px; border-radius: 999px; background: var(--primary)"></span></span><span><b>Job interview</b><small>One question at a time, with feedback.</small></span></button>
+  </div>
+  <div class="setup">
+    <span id="setup-text"></span>
+    <a class="btn small" href="/account">Change</a>
+  </div>
+</section>
+
+<section class="view" id="primer">
+  <button class="small skip" id="primer-skip" type="button">Not now</button>
+  <div class="primer-body">
+    <div class="primer-orb" aria-hidden="true"><span><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></svg></span></div>
+    <h2>Your tutor needs to hear you</h2>
+    <p>Your browser will ask once. The microphone is on only while a session is running, and it turns off when you pause or end it.</p>
+  </div>
+  <div class="bar"><button class="primary" id="primer-allow" type="button"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></svg>Allow microphone</button></div>
+</section>
+
+<section class="view" id="session">
+  <header>
+    <div>
+      <h1 id="s-mode"></h1>
+      <div id="s-meta"></div>
     </div>
+    <button class="outline small" id="end" type="button">End session</button>
+  </header>
+  <div class="stage">
+    <div id="orb" aria-hidden="true"><span class="halo"></span><span class="core"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"/></svg></span></div>
+    <div id="status" role="status"></div>
+    <div id="save-note" role="status" hidden>Not saved yet. Still trying…</div>
   </div>
-  <div class="controls">
-    <label>Practice
-      <select id="mode">
-        <option value="chat">Free conversation</option>
-        <option value="strict">Strict corrections</option>
-        <option value="pron">Pronunciation</option>
-        <option value="work">Work &amp; meetings</option>
-        <option value="interview">Job interview</option>
-      </select>
-    </label>
-    <label>Accent
-      <select id="accent">
-        <option value="en-US">American</option>
-        <option value="en-GB">British</option>
-      </select>
-    </label>
-    <label>Microphone
-      <select id="mic"><option value="">Default</option></select>
-    </label>
-  </div>
-  <div class="actions">
-    <button id="talk">Start talking</button>
-    <button id="pause" disabled>Pause</button>
-    <button id="feedback" disabled>Get feedback</button>
-  </div>
-  <div id="status" role="status">Press “Start talking” and allow the microphone.</div>
-  <div id="meter" title="Microphone level"><div id="level"></div></div>
-  <div id="usage"></div>
-  <div id="save-note" role="status" hidden>Not saved yet. Still trying…</div>
-</header>
-<main id="scroll">
-  <div id="log"><div class="empty">Your conversation will appear here.</div></div>
-</main>
+  <main id="scroll">
+    <div class="log" id="log"><div class="empty">Your conversation will appear here.</div></div>
+  </main>
+  <footer>
+    <div class="bar">
+      <button class="primary" id="pause" type="button" disabled><svg class="icon i-pause" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"/></svg><svg class="icon i-play" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z"/></svg><span class="lbl">Pause</span></button>
+      <button id="feedback" type="button" disabled><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg><span class="lbl">Get feedback</span></button>
+      <button id="end-paused" type="button">End session</button>
+    </div>
+  </footer>
+</section>
 
 <script>
 const BASE_PROMPT = `You are a warm, sharp English speaking coach in a live voice conversation.
@@ -171,8 +207,22 @@ const MODES = {
 };
 
 const $ = (id) => document.getElementById(id);
-const talkBtn = $('talk'), pauseBtn = $('pause'), feedbackBtn = $('feedback');
-const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll'), historyLink = $('history-link');
+const MODE_NAMES = {
+  chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
+  work: 'Work & meetings', interview: 'Job interview',
+};
+const ACCENTS = { 'en-US': 'American', 'en-GB': 'British' };
+// Accent and microphone are chosen on the account page and kept in this browser.
+const accentValue = () => (Object.hasOwn(ACCENTS, localStorage.getItem('accent')) ? localStorage.getItem('accent') : 'en-US');
+let chosenMode = 'chat';
+const modeValue = () => chosenMode;
+const setLabel = (button, text) => { button.querySelector('.lbl').textContent = text; };
+const pauseBtn = $('pause'), feedbackBtn = $('feedback');
+const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll');
+
+function setView(name) {
+  document.body.dataset.view = name;
+}
 
 const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
 const SERVER_ERROR = 'Something went wrong on the server. Try again in a moment.';
@@ -209,7 +259,7 @@ let convo = newConversation();
 
 function newConversation() {
   return {
-    id: newId(), mode: $('mode').value, accent: $('accent').value, messages: [], tokens: usage,
+    id: newId(), mode: modeValue(), accent: accentValue(), messages: [], tokens: usage,
     shown: false, dirty: false, saving: null, fails: 0, retry: 0,
   };
 }
@@ -345,13 +395,20 @@ function playChunk(b64) {
   src.start(nextPlayTime);
   nextPlayTime += buf.duration;
   playing.add(src);
-  src.onended = () => playing.delete(src);
+  src.onended = () => { playing.delete(src); showVoice(); };
+  showVoice();
 }
 
 function stopPlayback() {
   for (const src of playing) { try { src.stop(); } catch {} }
   playing.clear();
   nextPlayTime = 0;
+  showVoice();
+}
+
+// The orb shows who is speaking: the tutor while its audio plays, otherwise the learner.
+function showVoice() {
+  document.body.dataset.voice = phase !== 'live' || !ready ? 'idle' : playing.size ? 'tutor' : 'you';
 }
 
 // ---------- audio in (mic -> 16 kHz PCM16) ----------
@@ -395,7 +452,7 @@ function toBase64(arrayBuffer) {
   return btoa(bin);
 }
 
-const micSel = $('mic'), levelEl = $('level');
+const orbEl = $('orb');
 let lastSoundAt = 0, micLabel = '';
 
 // Streaming audio costs tokens even when nobody is talking, so only speech is
@@ -414,7 +471,7 @@ function sendAudio(buffer) {
 
 // Opens the chosen microphone and feeds it to the capture worklet.
 async function openMic() {
-  const wanted = micSel.value || localStorage.getItem('micId') || '';
+  const wanted = localStorage.getItem('micId') || '';
   const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
   let stream;
   try {
@@ -431,12 +488,7 @@ async function openMic() {
   const track = stream.getAudioTracks()[0];
   micLabel = track.label || 'microphone';
   lastSoundAt = Date.now();
-
-  // Labels are only available once permission is granted, so fill the list now.
-  const current = track.getSettings().deviceId || '';
-  const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
-  micSel.replaceChildren(...inputs.map((d, i) => new Option(d.label || `Microphone ${i + 1}`, d.deviceId)));
-  micSel.value = current;
+  localStorage.setItem('micAllowed', '1'); // the microphone screen is only for the first time
 
   if (micNode) {
     micSource = audioCtx.createMediaStreamSource(stream);
@@ -458,11 +510,11 @@ async function startMic() {
     let peak = 0;
     for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
     const level = peak / 32768;
-    levelEl.style.width = `${Math.min(100, Math.sqrt(level) * 100)}%`;
+    orbEl.style.setProperty('--level', Math.min(1, Math.sqrt(level)).toFixed(2));
     if (level > 0.01) lastSoundAt = Date.now();
     if (ready) {
       if (Date.now() - lastSoundAt > 4000) {
-        setStatus(`No sound from “${micLabel}”. Pick another microphone above, or check it is not muted in your system settings.`, true);
+        setStatus(`No sound from “${micLabel}”. Check it is not muted in your system settings. You can choose another microphone in your account after ending the session.`, true);
       } else if (statusEl.classList.contains('err')) {
         setStatus('Listening — speak whenever you like.');
       }
@@ -470,7 +522,7 @@ async function startMic() {
     const now = Date.now();
     if (level > SPEECH_LEVEL) lastLoudAt = lastActivityAt = now;
     if (ready && now - lastActivityAt > IDLE_STOP_MS) {
-      return stop('Session ended after 5 minutes of silence, to save credits. Press “Start talking” to continue.');
+      return stop('This session ended after 5 minutes of silence.');
     }
     if (!ready || ws?.readyState !== WebSocket.OPEN) { sending = false; preroll.length = 0; return; }
     if (now - lastLoudAt < HANGOVER_MS) {
@@ -491,22 +543,13 @@ async function startMic() {
   micSource.connect(micNode);
 }
 
-micSel.onchange = async () => {
-  localStorage.setItem('micId', micSel.value);
-  try {
-    await micQueue(() => (phase === 'live' && micNode ? openMic() : null));
-  } catch (err) {
-    setStatus('Could not open that microphone. Pick another one above.', true);
-  }
-};
-
 function stopMic() {
   micSource?.disconnect();
   micNode?.port.close();
   micStream?.getTracks().forEach((t) => t.stop());
   audioCtx?.close();
   micSource = micNode = micStream = audioCtx = null;
-  levelEl.style.width = '0';
+  orbEl.style.setProperty('--level', 0);
 }
 
 // Mic changes run one at a time, so quick Pause/Resume clicks cannot leave a microphone open.
@@ -534,13 +577,23 @@ function syncMic() {
 const daily = { used: 0, limit: 0 };
 const fmt = (n) => n.toLocaleString('en-US');
 
+// How much of today's practice is used, 0 to 100. The limit is counted in
+// tokens, which mean nothing to a learner, so it is shown as a share.
+const dayShare = () => (daily.limit ? Math.min(100, Math.round((daily.used / daily.limit) * 100)) : 0);
+
+// Time spent talking in this session; a pause stops the clock.
+let talkedMs = 0, liveSince = 0;
+const talked = () => talkedMs + (liveSince ? Date.now() - liveSince : 0);
+const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
 function showUsage() {
-  const detail = document.createElement('span');
-  detail.className = 'detail';
-  detail.textContent = ` (input ${fmt(usage.input)} · output ${fmt(usage.output)})`;
-  $('usage').replaceChildren(`Tokens this session: ${fmt(usage.input + usage.output)}`, detail,
-    daily.limit ? ` · today: ${fmt(daily.used)} of ${fmt(daily.limit)}` : '');
+  const share = dayShare();
+  $('goal-text').textContent = daily.limit ? `${share}% of today used` : '';
+  $('goal-bar').setAttribute('aria-valuenow', share);
+  $('goal-bar').firstElementChild.style.width = `${share}%`;
+  $('s-meta').textContent = daily.limit ? `${clock(talked())} · ${share}% of today used` : clock(talked());
 }
+setInterval(() => { if (liveSince) showUsage(); }, 1000);
 
 async function addUsage(u) {
   const input = u.promptTokenCount || 0;
@@ -586,31 +639,27 @@ async function loadAccount() {
     if (!res.ok) return;
     const me = await res.json();
     accountId ??= me.id;
-    $('who').textContent = me.email;
+    $('avatar').textContent = initials(me.email);
     $('admin-link').hidden = !me.admin;
+    $('alerts-dot').hidden = !me.unreadAlerts;
+    $('alerts-link').setAttribute('aria-label', me.unreadAlerts ? `Alerts, ${me.unreadAlerts} new` : 'Alerts');
     Object.assign(daily, me.usage);
     showUsage();
   } catch {}
 }
 
-$('logout').onclick = async () => {
-  if (phase !== 'idle') stop();
-  $('logout').disabled = true;
-  await drain(4000); // long enough for a slow save, short enough not to trap anyone offline
-  try {
-    await fetch('/api/logout', { method: 'POST' });
-  } catch {
-    $('logout').disabled = false;
-    return setStatus(NET_ERROR, true);
-  }
-  location.href = '/login';
-};
+// "marta.ruiz@…" gives MR, "marta@…" gives MA.
+function initials(email) {
+  const parts = String(email).split('@')[0].split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const two = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] || '?').slice(0, 2);
+  return two.toUpperCase();
+}
 
 loadAccount();
 
 // ---------- Gemini Live session ----------
 const HANDSHAKE_MS = 15000;
-const CONNECTION_LOST = 'The connection to the tutor closed and could not be reopened. Press “Start talking” to try again.';
+const CONNECTION_LOST = 'The connection to the tutor closed and could not be reopened.';
 
 function dropSocket() {
   const old = ws;
@@ -663,9 +712,9 @@ async function connect(how = resumeHandle ? 'resume' : 'recap') {
         model: `models/${info.model}`,
         generationConfig: {
           responseModalities: ['AUDIO'],
-          speechConfig: { languageCode: $('accent').value },
+          speechConfig: { languageCode: convo.accent },
         },
-        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[$('mode').value]}${soFar}` }] },
+        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[modeValue()]}${soFar}` }] },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         // No cap of our own: history is only trimmed when the model's context
@@ -757,18 +806,15 @@ function fail(err, canResume) {
 }
 
 function render() {
-  const idle = phase === 'idle';
   document.body.dataset.phase = phase;
-  talkBtn.textContent = idle ? 'Start talking' : 'Stop';
-  talkBtn.classList.toggle('on', !idle);
-  pauseBtn.disabled = idle || (phase === 'live' && !convo.shown); // nothing to pause until it has connected
-  pauseBtn.textContent = phase === 'paused' ? 'Resume' : 'Pause';
-  pauseBtn.classList.toggle('primary', phase === 'paused');
+  showVoice();
+  // The clock runs only while the session is live.
+  if (phase === 'live' && !liveSince) liveSince = Date.now();
+  if (phase !== 'live' && liveSince) { talkedMs += Date.now() - liveSince; liveSince = 0; }
+  pauseBtn.disabled = phase === 'idle' || (phase === 'live' && !convo.shown); // nothing to pause until it has connected
+  setLabel(pauseBtn, phase === 'paused' ? 'Resume' : 'Pause');
   feedbackBtn.disabled = !ready;
-  $('mode').disabled = $('accent').disabled = !idle;
-  // Leaving the page would end a session, so history opens beside it instead.
-  historyLink.target = idle ? '' : '_blank';
-  historyLink.rel = idle ? '' : 'noopener';
+  showUsage();
 }
 
 // Opens the microphone and a connection; used by both Start and Resume.
@@ -793,9 +839,9 @@ async function goLive(how, status, canResume) {
 
 function micProblem(err) {
   return err.name === 'NotAllowedError'
-    ? new Problem('Microphone blocked. Allow it in the browser address bar and try again.',
+    ? new Problem('The microphone is blocked. Allow it in the browser address bar, then choose what to practise again.',
       'Microphone blocked. Allow it in the browser address bar and press Resume again.')
-    : new Problem('Could not open the microphone. Check that it is connected and try again.',
+    : new Problem('Could not open the microphone. Check that it is connected, then choose what to practise again.',
       'Could not open the microphone. Check that it is connected and press Resume again.');
 }
 
@@ -810,8 +856,40 @@ function start() {
   usage = { input: 0, output: 0 };
   convo = newConversation();
   resumeHandle = null;
-  showUsage();
+  talkedMs = liveSince = 0;
+  clearLog();
+  $('s-mode').textContent = MODE_NAMES[chosenMode];
+  $('home-note').hidden = true;
+  setView('session');
   goLive('fresh', 'Starting…', false);
+}
+
+// Tapping a practice starts it. The first time, a screen explains the
+// microphone before the browser asks for it.
+async function choose(mode) {
+  chosenMode = mode;
+  let allowed = localStorage.getItem('micAllowed') === '1';
+  try {
+    const state = (await navigator.permissions.query({ name: 'microphone' })).state;
+    if (state === 'granted') allowed = true;
+    if (state === 'prompt') allowed = false;
+  } catch {} // some browsers cannot be asked; go by what happened last time
+  if (phase !== 'idle') return;
+  if (allowed) start();
+  else setView('primer');
+}
+
+for (const button of document.querySelectorAll('#modes .mode')) button.onclick = () => choose(button.dataset.mode);
+$('primer-allow').onclick = () => start();
+$('primer-skip').onclick = () => setView('home');
+
+function goHome(message = '', isError = false) {
+  loadAccount(); // the session may have left an alert
+  const note = $('home-note');
+  note.textContent = message;
+  note.hidden = !message;
+  note.classList.toggle('err', isError);
+  setView('home');
 }
 
 function resume() {
@@ -835,17 +913,28 @@ function pause() {
   if (phase !== 'live') return;
   if (!convo.shown) return stop(); // still starting: there is no conversation to come back to
   halt('paused');
-  setStatus('Paused. Press Resume to continue.');
+  setStatus('Paused. The microphone is off.');
 }
 
-function stop(message = 'Session ended. Press “Start talking” for a new one.', isError = false) {
+// Ends the session. If something was said, the person lands on its summary;
+// a session that never got going returns to the start with the reason.
+async function stop(message = '', isError = false) {
+  const ended = convo;
   halt('idle');
-  setStatus(message, isError);
+  if (!ended.messages.some((m) => m.text.trim())) return goHome(message, isError);
+  setStatus('Saving your session…');
+  pauseBtn.disabled = true;
+  await drain(8000); // long enough for a slow save, short enough not to trap anyone offline
+  if (unsaved.has(ended)) {
+    // Staying on this page keeps the saves retrying; leaving it would lose the session.
+    return goHome('Your session is not saved yet. Keep this page open: it keeps trying, and the session will appear in History.', true);
+  }
+  if (message) sessionStorage.setItem('endNote', message);
+  location.href = `/history?id=${encodeURIComponent(ended.id)}`;
 }
 
-talkBtn.onclick = () => (phase === 'idle' ? start() : stop());
 pauseBtn.onclick = () => (phase === 'paused' ? resume() : pause());
-historyLink.onclick = () => pause();
+$('end').onclick = $('end-paused').onclick = () => stop();
 
 feedbackBtn.onclick = () => {
   if (!ready) return;
@@ -853,6 +942,9 @@ feedbackBtn.onclick = () => {
     realtimeInput: { text: 'Please give me my feedback for this session so far, then we can keep going.' },
   }));
 };
+
+$('setup-text').textContent = `${ACCENTS[accentValue()]} accent · ${localStorage.getItem('micName') || 'Default microphone'}`;
+showUsage();
 </script>
 </body>
 </html>

@@ -23,6 +23,8 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const API_VERSION = process.env.LIVE_API_VERSION || 'v1beta';
 const MODEL = process.env.LIVE_MODEL || 'gemini-4-live';
+// Writes the summary shown when a session ends. Text in, text out: no audio.
+const SUMMARY_MODEL = process.env.SUMMARY_MODEL || 'gemini-flash-lite-latest';
 
 // Whoever registers with this as their invite code becomes the first admin.
 // It stops working once an admin exists.
@@ -149,6 +151,13 @@ async function sendFile(res, name, type) {
   res.end(body);
 }
 
+// Fonts never change under the same name, so browsers may keep them.
+async function sendFont(res, name) {
+  const body = await readFile(new URL(`fonts/${name}`, import.meta.url));
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'font/woff2', 'Cache-Control': 'public, max-age=2592000' });
+  res.end(body);
+}
+
 async function readJson(req, maxBytes = 10000) {
   const chunks = [];
   let size = 0;
@@ -265,6 +274,113 @@ const shortText = (v) => (typeof v === 'string' ? clip(plain(v).trim(), 40) : ''
 const previewOf = (messages) => clip((messages.find((m) => m.role === 'me') || messages[0]).text, 120);
 const tokenCount = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
 
+// ---------- session summary ----------
+// The tutor corrects out loud; this turns the saved transcript into something
+// to read afterwards. It is made once per conversation and kept.
+const SUMMARY_PROMPT = `You review the transcript of a spoken English practice session between a tutor and a learner. The learner is a native Spanish speaker with upper-intermediate English who wants to reach C1.
+
+The transcript comes from speech recognition, so ignore punctuation, capital letters and obvious mishearings. Judge only the lines marked "Learner".
+
+Return:
+- fixes: the learner's most important mistakes, at most 3, the ones that matter most for sounding natural. For each: "said" is what the learner said, quoted from the transcript and kept short; "better" is how a native speaker would say it; "why" is one short plain sentence. If the learner made no real mistakes, return an empty list. Never invent a mistake.
+- words: up to 5 useful words or phrases the tutor taught or suggested during the session, exactly as the tutor said them. Empty if there were none.
+- next: one sentence saying what to practise next time, built on the fixes. Speak to the learner as "you".
+
+Write in plain English. No exclamation marks.`;
+
+const SUMMARY_SHAPE = {
+  type: 'object',
+  properties: {
+    fixes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' } },
+        required: ['said', 'better', 'why'],
+      },
+    },
+    words: { type: 'array', items: { type: 'string' } },
+    next: { type: 'string' },
+  },
+  required: ['fixes', 'words', 'next'],
+};
+
+const MAX_SUMMARY_CHARS = 24000; // the end of a long session says the most about where the learner is now
+const line = (v, n) => (typeof v === 'string' ? clip(plain(v).replace(/\s+/g, ' ').trim(), n) : '');
+
+// The model's answer is never trusted as-is: wrong shapes become an empty summary.
+function cleanSummary(value, messageCount) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const fixes = list(value?.fixes)
+    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200) }))
+    .filter((f) => f.said && f.better).slice(0, 3);
+  const words = [...new Set(list(value?.words).map((w) => line(w, 60)).filter(Boolean))].slice(0, 5);
+  return { fixes, words, next: line(value?.next, 300), messageCount };
+}
+
+async function writeSummary(messages) {
+  let transcript = messages.map((m) => `${m.role === 'me' ? 'Learner' : 'Tutor'}: ${m.text}`).join('\n');
+  if (transcript.length > MAX_SUMMARY_CHARS) transcript = transcript.slice(-MAX_SUMMARY_CHARS);
+  const result = await ai.models.generateContent({
+    model: SUMMARY_MODEL,
+    contents: transcript,
+    config: {
+      systemInstruction: SUMMARY_PROMPT,
+      responseMimeType: 'application/json',
+      responseSchema: SUMMARY_SHAPE,
+      temperature: 0.2,
+      httpOptions: { timeout: 30000 }, // someone is watching "Writing your summary…"
+    },
+  });
+  const used = result.usageMetadata || {};
+  return {
+    value: JSON.parse(result.text),
+    input: tokenCount(used.promptTokenCount),
+    output: tokenCount(used.candidatesTokenCount) + tokenCount(used.thoughtsTokenCount),
+  };
+}
+
+// ---------- alerts ----------
+const MODE_NAMES = {
+  chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
+  work: 'Work & meetings', interview: 'Job interview',
+};
+const NUMBERS = ['Nothing', 'One thing', 'Two things', 'Three things'];
+const utcDay = () => new Date().toISOString().slice(0, 10);
+
+// Adds to the person's day and tells them, once a day each, when their
+// practice is nearly used and when it is used up.
+async function countUsage(user, added) {
+  const use = await db.addUsage(user.id, added);
+  const limit = limitFor(user);
+  const now = use.input + use.output;
+  const before = now - (added.input || 0) - (added.output || 0);
+  const crossed = (share) => limit > 0 && before < limit * share && now >= limit * share;
+  if (crossed(1)) {
+    await db.addAlert(user.id, {
+      key: `limit:${utcDay()}`, title: 'You have used all of today\u2019s practice',
+      body: 'It resets at midnight UTC. Your sessions and summaries stay in History.', link: '/history', action: 'Open History',
+    });
+  } else if (crossed(0.8)) {
+    await db.addAlert(user.id, {
+      key: `nearly:${utcDay()}`, title: 'Most of today\u2019s practice is used',
+      body: 'More than 80% is gone. There is room for one more short session.', link: '/', action: 'Practise now',
+    });
+  }
+  return { used: now, limit };
+}
+
+function summaryAlert(conversation, summary) {
+  const minutes = Math.max(1, Math.round((conversation.updatedAt - conversation.startedAt) / 60000));
+  const mode = MODE_NAMES[conversation.mode] || 'Conversation';
+  return {
+    key: `summary:${conversation.id}`, title: 'Your summary is ready',
+    body: `${mode}, ${minutes} min. ${NUMBERS[summary.fixes.length] || `${summary.fixes.length} things`} to fix.`,
+    link: `/history?id=${conversation.id}`, action: 'Open summary',
+    seen: true, // it is written while the person is looking at it
+  };
+}
+
 // ---------- routes ----------
 const routes = {
   'GET /': async (req, res) => {
@@ -289,7 +405,19 @@ const routes = {
     await sendFile(res, 'history.html', 'text/html');
   },
 
+  'GET /account': async (req, res) => {
+    if (!(await currentUser(req))) return redirect(res, '/login');
+    await sendFile(res, 'account.html', 'text/html');
+  },
+
+  'GET /alerts': async (req, res) => {
+    if (!(await currentUser(req))) return redirect(res, '/login');
+    await sendFile(res, 'alerts.html', 'text/html');
+  },
+
   'GET /style.css': (req, res) => sendFile(res, 'style.css', 'text/css'),
+  'GET /fonts/Figtree-Variable.woff2': (req, res) => sendFont(res, 'Figtree-Variable.woff2'),
+  'GET /fonts/Gabarito-Variable.woff2': (req, res) => sendFont(res, 'Gabarito-Variable.woff2'),
 
   'POST /api/register': async (req, res) => {
     const body = await readJson(req);
@@ -315,6 +443,10 @@ const routes = {
     const result = await db.register({ email, ...(await hashPassword(password)), via, inviteCode: code });
     if (result.error === 'invite') throw badInvite();
     if (result.error === 'email') throw new HttpError(409, 'An account with that email already exists.');
+    await db.addAlert(result.user.id, {
+      key: 'welcome', title: 'Welcome to English Tutor',
+      body: 'Tap a practice to start talking. Each session ends with a written summary of what to fix.', link: '/', action: 'Practise now',
+    });
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': await startSession(req, result.user) });
   },
 
@@ -344,7 +476,10 @@ const routes = {
 
   'GET /api/me': async (req, res) => {
     const user = await requireUser(req);
-    sendJson(res, 200, { id: user.id, email: user.email, admin: user.admin, usage: await usageSummary(user) });
+    sendJson(res, 200, {
+      id: user.id, email: user.email, admin: user.admin, usage: await usageSummary(user),
+      unreadAlerts: await db.unreadAlerts(user.id),
+    });
   },
 
   'POST /token': async (req, res) => {
@@ -362,8 +497,7 @@ const routes = {
     const user = await requireUser(req);
     const body = await readJson(req);
     const count = (v) => (Number.isInteger(v) && v >= 0 && v <= 5000000 ? v : 0);
-    const use = await db.addUsage(user.id, { input: count(body.input), output: count(body.output) });
-    sendJson(res, 200, { used: use.input + use.output, limit: limitFor(user) });
+    sendJson(res, 200, await countUsage(user, { input: count(body.input), output: count(body.output) }));
   },
 
   'POST /api/conversations/save': async (req, res) => {
@@ -394,10 +528,50 @@ const routes = {
     sendJson(res, 200, conversation);
   },
 
+  // Returns the conversation's summary, writing it first if there is none for
+  // the transcript as it is now. Its tokens count toward the person's day.
+  'POST /api/conversations/summary': async (req, res) => {
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    const id = conversationId(body.id);
+    const conversation = await db.getConversation(user.id, id);
+    if (!conversation) throw new HttpError(404, NO_CONVERSATION);
+    const { messages, summary } = conversation;
+    if (summary && summary.messageCount === messages.length) return sendJson(res, 200, { summary });
+    if (!messages.some((m) => m.role === 'me')) {
+      return sendJson(res, 200, { summary: cleanSummary(null, messages.length) }); // the learner never spoke
+    }
+    let written;
+    try {
+      written = await writeSummary(messages);
+    } catch (err) {
+      console.error('Summary failed:', err?.message || err);
+      throw new HttpError(502, 'The summary could not be written just now. Try again in a moment.');
+    }
+    const fresh = cleanSummary(written.value, messages.length);
+    await db.saveSummary(user.id, id, fresh);
+    await db.addAlert(user.id, summaryAlert(conversation, fresh));
+    await countUsage(user, { input: written.input, output: written.output });
+    sendJson(res, 200, { summary: fresh });
+  },
+
   'POST /api/conversations/delete': async (req, res) => {
     const user = await requireUser(req);
     const body = await readJson(req);
     await db.deleteConversation(user.id, conversationId(body.id));
+    sendJson(res, 200, { ok: true });
+  },
+
+  'GET /api/alerts': async (req, res) => {
+    const user = await requireUser(req);
+    sendJson(res, 200, { alerts: await db.listAlerts(user.id) });
+  },
+
+  // With an id: that alert. Without: all of them.
+  'POST /api/alerts/read': async (req, res) => {
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    await db.readAlerts(user.id, body.id == null ? null : String(body.id));
     sendJson(res, 200, { ok: true });
   },
 
@@ -445,6 +619,12 @@ const routes = {
       changes.dailyLimit = limit;
     }
     await db.updateUser(target.id, changes);
+    if ('dailyLimit' in changes && changes.dailyLimit !== target.dailyLimit && target.id !== admin.id) {
+      await db.addAlert(target.id, {
+        key: `limit-changed:${Date.now()}`, title: 'Your daily practice was changed',
+        body: 'The person who manages your account changed how much you can practise each day.', link: null, action: null,
+      });
+    }
     sendJson(res, 200, { ok: true });
   },
 };

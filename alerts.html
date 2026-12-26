@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Alerts</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #all { display: flex; margin: var(--space-8) auto 0; }
+</style>
+</head>
+<body>
+<main class="page narrow">
+  <div class="topbar">
+    <h1>Alerts</h1>
+    <a class="btn small" href="/">Back to practice</a>
+  </div>
+  <div class="error" id="error" role="alert"></div>
+  <div id="view"><p class="muted">Loading…</p></div>
+  <button class="small" id="all" type="button" hidden>Mark all as read</button>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// Builds elements with textContent only: nothing here is parsed as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
+
+async function api(path, body) {
+  let res;
+  try {
+    res = await fetch(path, body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(NET_ERROR);
+  }
+  if (res.status === 401) { location.href = '/login'; throw new Error('Signed out'); }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || 'Something went wrong on the server. Try again in a moment.');
+  return data;
+}
+
+// Today shows the time, this year the day, anything older the full date.
+function when(ms) {
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { timeStyle: 'short' });
+  return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear()
+    ? { month: 'short', day: 'numeric' } : { dateStyle: 'medium' });
+}
+
+// Links come from our own server; anything that is not a path inside the app is left out.
+const inApp = (link) => typeof link === 'string' && link.startsWith('/') && !link.startsWith('//');
+
+function item(a) {
+  const body = el('div', { className: 'alert-body' },
+    el('div', { className: 'alert-head' }, el('b', { textContent: a.title }), el('span', { textContent: when(a.createdAt) })),
+    el('p', { textContent: a.body }));
+  if (inApp(a.link) && a.action) {
+    const open = el('a', { className: 'btn small', href: a.link, textContent: a.action });
+    // Opening an alert reads it; the save may finish after the page has gone.
+    open.onclick = () => {
+      if (!a.read) fetch('/api/alerts/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.id }), keepalive: true });
+    };
+    body.append(open);
+  }
+  return el('li', { className: a.read ? 'alert' : 'alert new' }, el('span', { className: 'mark' }), body);
+}
+
+const title = (text) => el('h2', { className: 'section-title', textContent: text });
+const list = (alerts) => el('ul', { className: 'alert-list' }, ...alerts.map(item));
+
+async function show() {
+  const { alerts } = await api('/api/alerts');
+  if (!Array.isArray(alerts)) throw new Error('Something went wrong on the server. Try again in a moment.');
+  const fresh = alerts.filter((a) => !a.read), seen = alerts.filter((a) => a.read);
+  $('all').hidden = !fresh.length;
+  if (!alerts.length) {
+    return $('view').replaceChildren(el('p', { className: 'empty', textContent: 'No alerts yet. When a summary is ready or your practice for the day is nearly used, it shows here.' }));
+  }
+  $('view').replaceChildren(
+    ...(fresh.length ? [title('New'), list(fresh)] : []),
+    ...(seen.length ? [title('Earlier'), list(seen)] : []));
+}
+
+const fail = (err) => { $('error').textContent = err.message; };
+
+$('all').onclick = async () => {
+  $('all').disabled = true;
+  $('error').textContent = '';
+  try {
+    await api('/api/alerts/read', {});
+    await show();
+  } catch (err) {
+    fail(err);
+  }
+  $('all').disabled = false;
+};
+
+show().catch((err) => {
+  $('view').replaceChildren(el('p', { className: 'empty', textContent: err.message }),
+    el('p', {}, el('a', { className: 'btn small', href: location.href, textContent: 'Try again' })));
+});
+</script>
+</body>
+</html>

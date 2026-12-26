@@ -7,10 +7,10 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main class="page">
+<main class="page narrow">
   <div class="topbar">
-    <h1>History</h1>
-    <a href="/">Back to the tutor</a>
+    <h1 id="title">History</h1>
+    <a class="btn small" href="/">Back to practice</a>
   </div>
   <div class="error" id="error" role="alert"></div>
   <div id="view"><p class="muted">Loading…</p></div>
@@ -58,21 +58,22 @@ async function api(path, body) {
 
 const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const modeName = (mode) => (Object.hasOwn(MODES, mode) ? MODES[mode] : String(mode || 'Conversation'));
-const count = (n) => `${fmt(n)} ${n === 1 ? 'message' : 'messages'}`;
+// From the first words to the last save, pauses included.
+const minutes = (c) => `${fmt(Math.max(1, Math.round((c.updatedAt - c.startedAt) / 60000)))} min`;
 const show = (...nodes) => $('view').replaceChildren(...nodes);
-const backLink = () => el('a', { href: '/history', textContent: '← All conversations' });
+const allSessions = () => el('a', { className: 'btn', href: '/history', textContent: 'History' });
 
 async function showList() {
   const { conversations } = await api('/api/conversations');
   if (!Array.isArray(conversations)) throw problem(SERVER_ERROR);
   if (!conversations.length) {
-    return show(el('p', { className: 'empty', textContent: 'No conversations yet. Once you talk with the tutor, your conversations are kept here.' }));
+    return show(el('p', { className: 'empty', textContent: 'No sessions yet. Once you talk with the tutor, each session is kept here with its summary.' }));
   }
   show(el('ul', { className: 'conv-list' }, ...conversations.map((c) => el('li', {},
     el('a', { className: 'conv', href: `/history?id=${encodeURIComponent(c.id)}` },
       el('span', { className: 'conv-when', textContent: when(c.startedAt) }),
-      el('span', { className: 'conv-meta', textContent: `${modeName(c.mode)} · ${count(c.messageCount)}` }),
-      el('span', { className: 'conv-preview', textContent: c.preview || '' }))))));
+      el('span', { className: 'conv-meta', textContent: c.fixCount == null ? minutes(c) : `${minutes(c)} · ${fmt(c.fixCount)} to fix` }),
+      el('span', { className: 'conv-preview', textContent: `${modeName(c.mode)}. ${c.preview || ''}` }))))));
 }
 
 async function showConversation(id) {
@@ -81,13 +82,14 @@ async function showConversation(id) {
     c = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
   } catch (err) {
     if (err.status !== 404) throw err;
-    return show(el('p', { className: 'empty', textContent: 'That conversation could not be found.' }), el('p', {}, backLink()));
+    return show(el('p', { className: 'empty', textContent: 'That session could not be found.' }), el('p', {}, allSessions()));
   }
   if (!Array.isArray(c.messages)) throw problem(SERVER_ERROR);
-  const tokens = (c.tokens?.input || 0) + (c.tokens?.output || 0);
+  $('title').textContent = 'Session summary';
+  document.title = 'English Tutor — Session summary';
   const remove = el('button', { className: 'danger', textContent: 'Delete' });
   remove.onclick = async () => {
-    if (!confirm('Delete this conversation? This cannot be undone.')) return;
+    if (!confirm('Delete this session? This cannot be undone.')) return;
     $('error').textContent = '';
     remove.disabled = true;
     try {
@@ -98,16 +100,58 @@ async function showConversation(id) {
       $('error').textContent = plain(err);
     }
   };
+  // Why the session ended, when it was not the person's choice (said once, right after it).
+  const endNote = sessionStorage.getItem('endNote');
+  sessionStorage.removeItem('endNote');
+  const summary = el('div', { id: 'summary' });
   show(
-    el('p', {}, backLink()),
-    el('div', { className: 'conv-head' },
-      el('div', {},
-        el('h2', { textContent: when(c.startedAt) }),
-        el('p', { className: 'muted', textContent: `${modeName(c.mode)} · ${count(c.messages.length)} · ${fmt(tokens)} tokens` })),
-      remove),
+    el('p', { className: 'muted', textContent: `${modeName(c.mode)} · ${minutes(c)} · ${when(c.startedAt)}` }),
+    ...(endNote ? [el('p', { className: 'muted', textContent: endNote })] : []),
+    summary,
+    el('div', { className: 'actions' },
+      el('a', { className: 'btn primary', href: '/', textContent: 'Practise again' }), allSessions(), remove),
+    el('h2', { className: 'section-title', textContent: 'The conversation' }),
     el('div', { className: 'log' }, ...c.messages.map((m) => el('div', { className: `msg ${m.role === 'me' ? 'me' : 'tutor'}` },
       el('span', { className: 'who', textContent: m.role === 'me' ? 'You' : 'Tutor' }),
       el('span', { textContent: m.text })))));
+  await showSummary(summary, c);
+}
+
+const title = (text) => el('h2', { className: 'section-title', textContent: text });
+const NUMBER = ['No', 'One', 'Two', 'Three'];
+
+// The summary is written the first time someone asks for it, then kept.
+async function showSummary(box, c) {
+  let s = c.summary && c.summary.messageCount === c.messages.length ? c.summary : null;
+  if (!s) {
+    box.replaceChildren(el('p', { className: 'muted', textContent: 'Writing your summary…' }));
+    try {
+      s = (await api('/api/conversations/summary', { id: c.id })).summary;
+    } catch (err) {
+      if (err.status === 401) return;
+      const again = el('button', { className: 'small', textContent: 'Try again' });
+      again.onclick = () => showSummary(box, c);
+      return box.replaceChildren(el('p', { className: 'muted', textContent: plain(err) }), again);
+    }
+  }
+  const fixes = Array.isArray(s?.fixes) ? s.fixes : [];
+  const words = Array.isArray(s?.words) ? s.words : [];
+  const parts = [];
+  if (fixes.length) {
+    parts.push(title(`${NUMBER[fixes.length] || fixes.length} ${fixes.length === 1 ? 'thing' : 'things'} to fix`),
+      ...fixes.map((f) => el('div', { className: 'fix' },
+        el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }))));
+  } else {
+    const spoke = c.messages.some((m) => m.role === 'me');
+    parts.push(title('Nothing to fix'), el('p', { className: 'muted', textContent: spoke
+      ? 'No mistakes worth writing down in this session.'
+      : 'You did not say anything in this session, so there is nothing to review.' }));
+  }
+  if (words.length) {
+    parts.push(title('Words you picked up'), el('div', { className: 'words' }, ...words.map((w) => el('span', { textContent: w }))));
+  }
+  if (s?.next) parts.push(title('Next time'), el('p', { textContent: s.next }));
+  box.replaceChildren(...parts);
 }
 
 const id = new URLSearchParams(location.search).get('id');
@@ -115,7 +159,7 @@ const id = new URLSearchParams(location.search).get('id');
   if (err.status === 401) return;
   if (!err.plain) console.error(err);
   show(el('p', { className: 'empty', textContent: plain(err) }),
-    el('p', {}, el('a', { href: location.href, textContent: 'Try again' })));
+    el('p', {}, el('a', { className: 'btn small', href: location.href, textContent: 'Try again' })));
 });
 </script>
 </body>
