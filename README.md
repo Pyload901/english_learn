@@ -7,6 +7,7 @@ A web app for practising spoken English with a voice tutor on the Gemini Live AP
 - **Session summary:** ending a session opens its written summary: what to fix, words picked up, what to practise next, and the conversation itself. It is written once by a text model (`SUMMARY_MODEL`) and kept; its tokens count toward the person's day.
 - **History:** every session, each opening its summary.
 - **Alerts:** the bell on Home. The app writes an alert when a summary is ready, when 80% of the day's practice is used, when it is all used, and when an admin changes the person's daily limit. New accounts get a welcome.
+- **Install:** the app is a PWA. On a phone, "Add to Home screen" (or the browser's Install) gives it its own icon and opens it without the browser's bars. It still needs the internet; with no connection it shows a "No connection" page. The icons in `icons/` are placeholders.
 - **Your account:** tutor accent, microphone, sign out. Accent and microphone are kept in the browser, not in the account.
 
 ## Accounts
@@ -85,7 +86,7 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 | `SUMMARY_MODEL` | Text model that writes session summaries (default `gemini-flash-lite-latest`). |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |
 
-The image must include every `.js`, `.html` and `.css` file in the repository root, **the `migrations/` folder** (the app will not start without it) and the `fonts/` folder (without it the pages fall back to the system font). The app container needs no volume.
+The image must include every `.js`, `.html` and `.css` file in the repository root, **the `migrations/` folder** (the app will not start without it), the `fonts/` folder (without it the pages fall back to the system font), and `manifest.webmanifest` with the `icons/` folder (without them the app cannot be installed on a phone). The app container needs no volume.
 
 **The database is what must survive.** Either use a hosted Postgres (Neon, Supabase, RDS and the like), or run Postgres in its own container with a volume and leave that container alone when the app is redeployed. With Docker Compose:
 
