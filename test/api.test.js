@@ -337,6 +337,14 @@ test('alerts: a welcome, practice nearly used and used up (once each), read one 
   assert.equal((await alerts(ben)).filter((a) => a.title === 'Your daily practice was changed').length, 1, 'the same limit again is not a change');
 });
 
+test('what a phone needs to install the app is served without signing in', async () => {
+  const manifest = await api('GET', '/manifest.webmanifest');
+  assert.equal(manifest.status, 200);
+  assert.equal(manifest.json.display, 'standalone');
+  for (const icon of manifest.json.icons) assert.equal((await api('GET', icon.src)).status, 200, icon.src);
+  for (const path of ['/sw.js', '/offline', '/icons/apple-touch-icon.png']) assert.equal((await api('GET', path)).status, 200, path);
+});
+
 test('the account page needs a signed-in person', async () => {
   const friend = await newPerson(admin.cookie, 'account-page');
   assert.equal((await api('GET', '/account')).status, 302);

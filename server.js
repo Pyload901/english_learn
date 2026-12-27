@@ -158,6 +158,13 @@ async function sendFont(res, name) {
   res.end(body);
 }
 
+// Icons are part of installing the app; they change rarely.
+async function sendIcon(res, name) {
+  const body = await readFile(new URL(`icons/${name}`, import.meta.url));
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+  res.end(body);
+}
+
 async function readJson(req, maxBytes = 10000) {
   const chunks = [];
   let size = 0;
@@ -414,6 +421,16 @@ const routes = {
     if (!(await currentUser(req))) return redirect(res, '/login');
     await sendFile(res, 'alerts.html', 'text/html');
   },
+
+  // What makes the app installable on a phone. Public: the browser asks for
+  // these before anyone has signed in.
+  'GET /manifest.webmanifest': (req, res) => sendFile(res, 'manifest.webmanifest', 'application/manifest+json'),
+  'GET /sw.js': (req, res) => sendFile(res, 'sw.js', 'text/javascript'),
+  'GET /offline': (req, res) => sendFile(res, 'offline.html', 'text/html'),
+  'GET /icons/icon-192.png': (req, res) => sendIcon(res, 'icon-192.png'),
+  'GET /icons/icon-512.png': (req, res) => sendIcon(res, 'icon-512.png'),
+  'GET /icons/icon-maskable-512.png': (req, res) => sendIcon(res, 'icon-maskable-512.png'),
+  'GET /icons/apple-touch-icon.png': (req, res) => sendIcon(res, 'apple-touch-icon.png'),
 
   'GET /style.css': (req, res) => sendFile(res, 'style.css', 'text/css'),
   'GET /fonts/Figtree-Variable.woff2': (req, res) => sendFont(res, 'Figtree-Variable.woff2'),
