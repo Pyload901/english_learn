@@ -146,6 +146,8 @@ a.row:hover { background: var(--surface-high); }
 .fix s { font-size: 14px; line-height: 20px; }
 .fix b { font: 600 16px/24px var(--font-sans); }
 .fix small { font-size: 13px; line-height: 18px; }
+.right { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-2); }
+.right li { background: var(--surface-container); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); font: 600 16px/24px var(--font-sans); }
 .words { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .words span { padding: var(--space-2) 14px; border-radius: var(--radius-full); background: var(--surface-container); font: 600 14px/20px var(--font-sans); }
 /* alerts: new ones sit on a tinted block with a coral dot */

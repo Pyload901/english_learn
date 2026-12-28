@@ -2,10 +2,11 @@
 // so the real API key never reaches the browser.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { scrypt, randomBytes, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
 import * as db from './db.js';
+import { readMistakes, dueMistakes, knownMistakes } from './mistakes.js';
 
 try {
   process.loadEnvFile(new URL('.env', import.meta.url));
@@ -290,6 +291,13 @@ The transcript comes from speech recognition, so ignore punctuation, capital let
 
 Return:
 - fixes: the learner's most important mistakes, at most 3, the ones that matter most for sounding natural. For each: "said" is what the learner said, quoted from the transcript and kept short; "better" is how a native speaker would say it; "why" is one short plain sentence. If the learner made no real mistakes, return an empty list. Never invent a mistake.
+  "known" is the number of the known mistake it repeats, or 0. It repeats one when it breaks the same rule or misuses the same word, even in a different sentence. If the learner corrected themselves only after the tutor pointed at the problem, it is still a mistake.
+- review: one entry for every known mistake listed before the transcript, in the same order; an empty list if there are none. Look through all the Learner lines for the same rule or the same word, in any sentence. "known" is its number. "result" is one of:
+  "wrong": they made the mistake again at least once, even if they corrected it afterwards.
+  "right": they used that rule or word correctly the first time, with no help.
+  "helped": they only said it correctly after the tutor had said the correct version, asked them to repeat it, or pointed at the problem.
+  "unused": it did not come up.
+  "said" is what the learner said, copied word for word from one Learner line; empty for "unused".
 - words: up to 5 useful words or phrases the tutor taught or suggested during the session, exactly as the tutor said them. Empty if there were none.
 - next: one sentence saying what to practise next time, built on the fixes. Speak to the learner as "you".
 
@@ -302,35 +310,93 @@ const SUMMARY_SHAPE = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' } },
-        required: ['said', 'better', 'why'],
+        properties: {
+          said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' }, known: { type: 'integer' },
+        },
+        required: ['said', 'better', 'why', 'known'],
+      },
+    },
+    review: {
+      type: 'array', // one entry per known mistake: left to choose, the model skips some
+      items: {
+        type: 'object',
+        properties: { known: { type: 'integer' }, result: { type: 'string', enum: ['wrong', 'right', 'helped', 'unused'] }, said: { type: 'string' } },
+        required: ['known', 'result', 'said'],
       },
     },
     words: { type: 'array', items: { type: 'string' } },
     next: { type: 'string' },
   },
-  required: ['fixes', 'words', 'next'],
+  required: ['fixes', 'review', 'words', 'next'],
 };
 
 const MAX_SUMMARY_CHARS = 24000; // the end of a long session says the most about where the learner is now
 const line = (v, n) => (typeof v === 'string' ? clip(plain(v).replace(/\s+/g, ' ').trim(), n) : '');
 
-// The model's answer is never trusted as-is: wrong shapes become an empty summary.
-function cleanSummary(value, messageCount) {
-  const list = (v) => (Array.isArray(v) ? v : []);
-  const fixes = list(value?.fixes)
-    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200) }))
-    .filter((f) => f.said && f.better).slice(0, 3);
-  const words = [...new Set(list(value?.words).map((w) => line(w, 60)).filter(Boolean))].slice(0, 5);
-  return { fixes, words, next: line(value?.next, 300), messageCount };
+// Lower case, letters and digits only, so a quote matches however it was punctuated.
+const bare = (text) => ` ${text.toLowerCase().replace(/['\u2019]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+
+// Repeating the tutor is not knowing it, and the model often misses the difference.
+// An echo shares three words in a row with one of the tutor's last two turns.
+function isEcho(quote, before) {
+  const heard = before.filter((m) => m.role === 'tutor').slice(-2).map((m) => bare(m.text));
+  const words = bare(quote).trim().split(' ');
+  const size = Math.min(3, words.length);
+  for (let i = 0; i + size <= words.length; i++) {
+    const run = ` ${words.slice(i, i + size).join(' ')} `;
+    if (heard.some((text) => text.includes(run))) return true;
+  }
+  return false;
 }
 
-async function writeSummary(messages) {
+// The model's answer is never trusted as-is: wrong shapes become an empty summary.
+// known is the numbered list the model was given. Returns the summary to keep and
+// what the session says about each mistake, new or known, one entry per mistake.
+function cleanSummary(value, messages, known = []) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const knownAs = (n) => (Number.isInteger(n) ? known[n - 1] : undefined);
+  const evidence = new Map();
+
+  const fixes = list(value?.fixes)
+    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200), old: knownAs(f?.known) }))
+    .filter((f) => f.said && f.better).slice(0, 3)
+    .map(({ old, ...fix }) => {
+      const id = old?.id || randomUUID();
+      if (!evidence.has(id)) evidence.set(id, { id, result: 'wrong', ...fix });
+      return { ...fix, again: Boolean(old) };
+    });
+
+  // Where the learner said something, or -1. A quote that is not in the transcript proves nothing.
+  const saidAt = (quote) => (bare(quote).trim()
+    ? messages.findIndex((m) => m.role === 'me' && bare(m.text).includes(bare(quote))) : -1);
+  const right = [];
+  for (const wanted of ['wrong', 'right']) { // "wrong" first: it wins if the model says both
+    for (const item of list(value?.review)) {
+      const old = knownAs(item?.known);
+      const said = line(item?.said, 200);
+      if (!old || item.result !== wanted || evidence.has(old.id) || saidAt(said) < 0) continue;
+      if (wanted === 'right' && isEcho(said, messages.slice(0, saidAt(said)))) continue;
+      evidence.set(old.id, wanted === 'right'
+        ? { id: old.id, result: 'right' }
+        : { id: old.id, result: 'wrong', said, better: old.better, why: old.why });
+      if (wanted === 'right') right.push(old.better);
+    }
+  }
+
+  const words = [...new Set(list(value?.words).map((w) => line(w, 60)).filter(Boolean))].slice(0, 5);
+  return {
+    summary: { fixes, right, words, next: line(value?.next, 300), messageCount: messages.length },
+    evidence: [...evidence.values()],
+  };
+}
+
+async function writeSummary(messages, known) {
   let transcript = messages.map((m) => `${m.role === 'me' ? 'Learner' : 'Tutor'}: ${m.text}`).join('\n');
   if (transcript.length > MAX_SUMMARY_CHARS) transcript = transcript.slice(-MAX_SUMMARY_CHARS);
+  const earlier = known.map((m, i) => `${i + 1}. said "${m.said}", better "${m.better}"${m.why ? ` (${m.why})` : ''}`).join('\n');
   const result = await ai.models.generateContent({
     model: SUMMARY_MODEL,
-    contents: transcript,
+    contents: known.length ? `Known mistakes:\n${earlier}\n\nTranscript:\n${transcript}` : transcript,
     config: {
       systemInstruction: SUMMARY_PROMPT,
       responseMimeType: 'application/json',
@@ -377,15 +443,47 @@ async function countUsage(user, added) {
   return { used: now, limit };
 }
 
-function summaryAlert(conversation, summary) {
+function summaryAlert(conversation, summary, seen) {
   const minutes = Math.max(1, Math.round((conversation.updatedAt - conversation.startedAt) / 60000));
   const mode = MODE_NAMES[conversation.mode] || 'Conversation';
   return {
     key: `summary:${conversation.id}`, title: 'Your summary is ready',
     body: `${mode}, ${minutes} min. ${NUMBERS[summary.fixes.length] || `${summary.fixes.length} things`} to fix.`,
     link: `/history?id=${conversation.id}`, action: 'Open summary',
-    seen: true, // it is written while the person is looking at it
+    seen,
   };
+}
+
+// Writes a session's summary, keeps it with what it says about the person's
+// mistakes, and counts its tokens. seen: the person is waiting for it on screen.
+async function summarise(user, conversation, seen) {
+  const { id, messages } = conversation;
+  const known = knownMistakes(readMistakes(await db.mistakeEvidence(user.id, id)));
+  const written = await writeSummary(messages, known);
+  const { summary, evidence } = cleanSummary(written.value, messages, known);
+  await db.saveSummary(user.id, id, summary, evidence);
+  await db.addAlert(user.id, summaryAlert(conversation, summary, seen));
+  await countUsage(user, { input: written.input, output: written.output });
+  return summary;
+}
+
+// ---------- sessions closed without ending them ----------
+// Closing the app skips the summary page, which is what asks for the summary, so
+// the mistakes of that session would never come back. The app looks for such
+// sessions by itself and writes theirs; the person finds an alert.
+const CATCH_UP_MS = Number(process.env.CATCH_UP_SECONDS || 60) * 1000;
+
+async function catchUp() {
+  try {
+    for (let left; (left = await db.claimUnsummarised());) {
+      const [user, conversation] = await Promise.all([db.userById(left.userId), db.getConversation(left.userId, left.id)]);
+      if (user && conversation) await summarise(user, conversation, false);
+    }
+  } catch (err) {
+    // Often the model's own limit, so leave the rest for the next round.
+    console.error('Summary of a closed session failed:', err?.message || err);
+  }
+  setTimeout(catchUp, CATCH_UP_MS).unref();
 }
 
 // ---------- routes ----------
@@ -505,9 +603,12 @@ const routes = {
     if (use.input + use.output >= limitFor(user) || use.connections >= DAILY_CONNECTION_LIMIT) {
       throw new HttpError(429, LIMIT_MESSAGE);
     }
+    // What the tutor should bring back: the page puts it in the tutor's instructions.
+    const due = dueMistakes(readMistakes(await db.mistakeEvidence(user.id)))
+      .map(({ said, better, why }) => ({ said, better, why }));
     const token = await createLiveToken();
     await db.addUsage(user.id, { connections: 1 });
-    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION });
+    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, due });
   },
 
   'POST /api/usage': async (req, res) => {
@@ -556,20 +657,14 @@ const routes = {
     const { messages, summary } = conversation;
     if (summary && summary.messageCount === messages.length) return sendJson(res, 200, { summary });
     if (!messages.some((m) => m.role === 'me')) {
-      return sendJson(res, 200, { summary: cleanSummary(null, messages.length) }); // the learner never spoke
+      return sendJson(res, 200, { summary: cleanSummary(null, messages).summary }); // the learner never spoke
     }
-    let written;
     try {
-      written = await writeSummary(messages);
+      sendJson(res, 200, { summary: await summarise(user, conversation, true) });
     } catch (err) {
       console.error('Summary failed:', err?.message || err);
       throw new HttpError(502, 'The summary could not be written just now. Try again in a moment.');
     }
-    const fresh = cleanSummary(written.value, messages.length);
-    await db.saveSummary(user.id, id, fresh);
-    await db.addAlert(user.id, summaryAlert(conversation, fresh));
-    await countUsage(user, { input: written.input, output: written.output });
-    sendJson(res, 200, { summary: fresh });
   },
 
   'POST /api/conversations/delete': async (req, res) => {
@@ -662,6 +757,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  catchUp();
   console.log(`English tutor ready: http://localhost:${PORT}`);
   if (!ADMIN_CODE) {
     console.warn('APP_PASSWORD is not set: only a direct local request can create the first (admin) account.');

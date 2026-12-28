@@ -141,17 +141,24 @@ async function showSummary(box, c) {
     }
   }
   const fixes = Array.isArray(s?.fixes) ? s.fixes : [];
+  const right = Array.isArray(s?.right) ? s.right : [];
   const words = Array.isArray(s?.words) ? s.words : [];
   const parts = [];
   if (fixes.length) {
     parts.push(title(`${NUMBER[fixes.length] || fixes.length} ${fixes.length === 1 ? 'thing' : 'things'} to fix`),
       ...fixes.map((f) => el('div', { className: 'fix' },
+        ...(f.again ? [el('small', { textContent: 'This one came back' })] : []),
         el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }))));
   } else {
     const spoke = c.messages.some((m) => m.role === 'me');
     parts.push(title('Nothing to fix'), el('p', { className: 'muted', textContent: spoke
       ? 'No mistakes worth writing down in this session.'
       : 'You did not say anything in this session, so there is nothing to review.' }));
+  }
+  if (right.length) {
+    parts.push(title('You got these right'),
+      el('p', { className: 'muted', textContent: 'You used to get them wrong. This time you did not.' }),
+      el('ul', { className: 'right' }, ...right.map((text) => el('li', { textContent: text }))));
   }
   if (words.length) {
     parts.push(title('Words you picked up'), el('div', { className: 'words' }, ...words.map((w) => el('span', { textContent: w }))));

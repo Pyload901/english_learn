@@ -22,6 +22,27 @@
       "when": 1798256943643,
       "tag": "0002_striped_vargas",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798409701653,
+      "tag": "0003_mistakes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798409703215,
+      "tag": "0004_mistakes_from_summaries",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798410525356,
+      "tag": "0005_summary_tries",
+      "breakpoints": true
     }
   ]
 }

@@ -4,12 +4,12 @@
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { users, sessions, invites, usage, conversations, alerts } from './schema.js';
+import { users, sessions, invites, usage, conversations, mistakes, alerts } from './schema.js';
 
 const CONVERSATIONS_KEPT = 200;
 const ALERTS_KEPT = 100;
@@ -285,11 +285,56 @@ export async function getConversation(userId, id) {
   return { id, startedAt, updatedAt, mode, accent, messages, tokens: { input: tokensInput, output: tokensOutput }, rev, summary };
 }
 
-// Keeps the written summary of a conversation. Nothing happens if the
-// conversation was deleted while the summary was being written.
-export async function saveSummary(userId, id, summary) {
+// Keeps the written summary of a conversation, together with what it says about
+// the person's mistakes: [{ id, result, said, better, why }]. Writing it again
+// replaces both. Nothing happens if the conversation was deleted meanwhile.
+export async function saveSummary(userId, id, summary, evidence = []) {
   if (!isUuid(userId) || !isUuid(id)) return;
-  await db.update(conversations).set({ summary }).where(mine(userId, id));
+  await db.transaction(async (tx) => {
+    // The update locks the row, so two summaries of one session take turns.
+    const [row] = await tx.update(conversations).set({ summary, summaryTries: 0 }).where(mine(userId, id))
+      .returning({ at: conversations.updatedAt });
+    if (!row) return;
+    await tx.delete(mistakes).where(fromSession(userId, id));
+    if (evidence.length) {
+      await tx.insert(mistakes).values(evidence.map((e) => ({
+        userId, id: e.id, conversationId: id, result: e.result,
+        said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, at: row.at,
+      })));
+    }
+  });
+}
+
+// Picks one session that was left without a summary: closed without ending it, or
+// more was said since it was written. Quiet for ten minutes means it is over (a live
+// session ends itself after five minutes of silence); each failed try doubles the wait.
+// Counting the try is also the claim, so two copies of the app never take the same one.
+// Returns { userId, id } or null.
+const QUIET_MS = 10 * 60000;
+const LEFT_BEHIND_MS = 3 * 86400000; // older than this is not worth paying for unasked
+const SUMMARY_TRIES = 8;
+
+export async function claimUnsummarised() {
+  const now = Date.now();
+  const next = db.select({ userId: conversations.userId, id: conversations.id }).from(conversations)
+    .innerJoin(users, eq(users.id, conversations.userId))
+    .where(and(
+      eq(users.disabled, false),
+      gt(conversations.updatedAt, now - LEFT_BEHIND_MS),
+      lt(conversations.summaryTries, SUMMARY_TRIES),
+      sql`${conversations.updatedAt} + ${QUIET_MS}::bigint * (1 << ${conversations.summaryTries}) <= ${now}::bigint`,
+      sql`(${conversations.summary} ->> 'messageCount')::int IS DISTINCT FROM ${conversations.messageCount}`,
+      sql`${conversations.messages} @> '[{"role":"me"}]'::jsonb`, // the learner said something
+    ))
+    .orderBy(asc(conversations.updatedAt)).limit(1)
+    .for('update', { of: conversations, skipLocked: true });
+  return db.transaction(async (tx) => {
+    const [row] = await tx.execute(next).then((r) => r.rows);
+    if (!row) return null;
+    const { user_id: userId, id } = row;
+    await tx.update(conversations).set({ summaryTries: sql`${conversations.summaryTries} + 1` }).where(mine(userId, id));
+    return { userId, id };
+  });
 }
 
 const newestFirst = [desc(conversations.startedAt), asc(conversations.id)];
@@ -350,7 +395,22 @@ export async function saveConversation(userId, id, { mode, accent, messages, pre
 
 export async function deleteConversation(userId, id) {
   if (!isUuid(userId) || !isUuid(id)) return;
-  await db.delete(conversations).where(mine(userId, id));
+  await db.transaction(async (tx) => {
+    await tx.delete(conversations).where(mine(userId, id));
+    await tx.delete(mistakes).where(fromSession(userId, id)); // they quote what was said in it
+  });
+}
+
+// ---------- mistakes ----------
+const fromSession = (userId, id) => and(eq(mistakes.userId, userId), eq(mistakes.conversationId, id));
+
+// Everything known about a person's mistakes, for mistakes.js to read. except
+// leaves one session out: the one whose summary is about to be written.
+export async function mistakeEvidence(userId, except = null) {
+  if (!isUuid(userId)) return [];
+  return db.select().from(mistakes)
+    .where(and(eq(mistakes.userId, userId), isUuid(except) ? ne(mistakes.conversationId, except) : undefined))
+    .orderBy(asc(mistakes.at));
 }
 
 // ---------- alerts ----------

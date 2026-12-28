@@ -65,12 +65,38 @@ export const conversations = pgTable('conversations', {
   tokensInput: ms('tokens_input').notNull().default(0),
   tokensOutput: ms('tokens_output').notNull().default(0),
   rev: doublePrecision('rev'), // counts up in the browser; see saveConversation
-  // Written after the session: { fixes: [{ said, better, why }], words: [], next, messageCount }.
+  // Written after the session:
+  // { fixes: [{ said, better, why, again }], right: [], words: [], next, messageCount }.
+  // again: a mistake from an earlier session. right: earlier mistakes got right this time.
+  // Summaries from before mistakes were followed have neither.
   // null until someone asks for it; messageCount says which transcript it was made from.
   summary: jsonb('summary'),
+  // How often the app tried by itself to write a missing summary; back to 0 once written.
+  summaryTries: integer('summary_tries').notNull().default(0),
 }, (t) => [
   primaryKey({ columns: [t.userId, t.id] }),
   index('conversations_recent').on(t.userId, t.startedAt.desc()),
+  index('conversations_updated').on(t.updatedAt),
+]);
+
+// What each person gets wrong, and whether they later get it right. One row for
+// each session a mistake came up in; rows with the same id are the same mistake.
+// Nothing else is stored: when it is due and whether it is learned are worked out
+// from these rows (mistakes.js), so writing a summary again cannot count twice.
+// There is no foreign key to conversations on purpose: only the newest 200 are
+// kept, and a mistake must outlive that. Deleting a session deletes its rows.
+export const mistakes = pgTable('mistakes', {
+  userId: person('user_id').notNull(),
+  id: uuid('id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  result: text('result', { enum: ['wrong', 'right'] }).notNull(),
+  said: text('said'),       // these three are null when the result is 'right'
+  better: text('better'),
+  why: text('why'),
+  at: ms('at').notNull(),   // when the session took place
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.id, t.conversationId] }),
+  index('mistakes_session').on(t.userId, t.conversationId),
 ]);
 
 // Things the app tells a person: a summary is ready, the day's practice is

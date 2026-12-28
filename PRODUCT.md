@@ -25,7 +25,7 @@ Success is a student who speaks more accurately and more naturally over time, an
 Three things together, which a general language app does not offer:
 
 1. **Made for Spanish speakers.** The tutor listens for the mistakes Spanish produces in English: sentences built the Spanish way, false friends, wrong prepositions, "b" for "v", an "e" before words starting with "s", syllable-by-syllable rhythm. This exists today.
-2. **A tutor that remembers you.** Mistakes and vocabulary carry over from one session to the next, and each session leaves something written to review. **Partly built:** each session now ends in a written summary (what to fix, words, what to practise next), kept in History. **Not built yet:** nothing carries from one session into the next conversation.
+2. **A tutor that remembers you.** Mistakes and vocabulary carry over from one session to the next, and each session leaves something written to review. **Mistakes: built.** Each session ends in a written summary, and what it corrects comes back in later conversations until the student gets it right on three separate days. **Not built yet:** vocabulary does not carry over; it stays in the summary.
 3. **Made for academies and groups.** Access is by invitation, with an admin and a daily limit per person. This exists today.
 
 ## Operating Context
@@ -34,6 +34,7 @@ Three things together, which a general language app does not offer:
 - The student chooses what to practise: free conversation, strict corrections, pronunciation, work and meetings, or a job interview. They also choose an American or British accent.
 - The tutor speaks only English, and switches to Spanish only when the student asks for an explanation in Spanish.
 - Corrections are few on purpose: one or two per turn (up to three in strict mode), so the student keeps talking.
+- The student tries first: when they could fix a mistake themselves, the tutor points at it and waits, and gives the answer only if they do not get it in one try.
 - A session can be paused and resumed. It ends by itself after five minutes of silence.
 - Conversations are saved per person and can be re-read or deleted on the History page.
 - New accounts need an invite link that an admin creates.

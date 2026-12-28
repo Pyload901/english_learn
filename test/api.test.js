@@ -6,6 +6,7 @@
 // a database that exists only for tests.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, scryptSync, createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -19,6 +20,33 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN_CODE = 'test-admin-code';
 
 let server;
+
+// Stands in for the Gemini API: hands out live tokens, and answers a request for
+// a summary with whatever the test put in gemini.summary.
+const gemini = { summary: {}, asked: '', calls: 0, broken: false };
+const geminiServer = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  res.setHeader('Content-Type', 'application/json');
+  if (!req.url.includes(':generateContent')) return res.end(JSON.stringify({ name: 'auth_tokens/test' }));
+  gemini.calls += 1;
+  if (gemini.broken) {
+    res.statusCode = 400;
+    return res.end(JSON.stringify({ error: { code: 400, message: 'broken for the test' } }));
+  }
+  gemini.asked = JSON.parse(body).contents[0].parts[0].text;
+  res.end(JSON.stringify({
+    candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(gemini.summary) }] } }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+  }));
+});
+
+// Runs one statement straight on the database: for moving things into the past.
+async function sqlRun(text, values) {
+  const client = new pg.Client({ connectionString: DATABASE_URL });
+  await client.connect();
+  try { return (await client.query(text, values)).rows; } finally { await client.end(); }
+}
 
 async function resetDatabase() {
   const client = new pg.Client({ connectionString: DATABASE_URL });
@@ -37,8 +65,9 @@ async function startServer() {
     cwd: new URL('..', import.meta.url),
     env: {
       ...process.env, PORT, HOST: '127.0.0.1', DATABASE_URL, DATA_DIR: dataDir,
-      GOOGLE_AI_STUDIO_API_KEY: 'not-a-real-key', APP_PASSWORD: ADMIN_CODE,
-      DAILY_TOKEN_LIMIT: '1000',
+      GOOGLE_AI_STUDIO_API_KEY: 'not-a-real-key',
+      GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${geminiServer.address().port}`, APP_PASSWORD: ADMIN_CODE,
+      DAILY_TOKEN_LIMIT: '1000', CATCH_UP_SECONDS: '0.2',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -98,11 +127,16 @@ let admin; // { email, cookie, id }
 
 before(async () => {
   assert.ok(DATABASE_URL, 'Set TEST_DATABASE_URL to a throwaway Postgres database.');
+  await new Promise((resolve) => geminiServer.listen(0, '127.0.0.1', resolve));
   await resetDatabase();
   await startServer();
 });
 
-after(() => stopServer());
+after(async () => {
+  await stopServer();
+  geminiServer.close();
+  geminiServer.closeAllConnections();
+});
 
 test('signed-out visitors are sent to the login page and get no data', async () => {
   const home = await api('GET', '/');
@@ -282,11 +316,126 @@ test('session summary: needs an account and a conversation of your own; none is 
   assert.equal((await summary(ben, { id })).status, 404, "someone else's conversation");
   const empty = await summary(anna, { id });
   assert.equal(empty.status, 200);
-  assert.deepEqual(empty.json.summary, { fixes: [], words: [], next: '', messageCount: 1 });
+  assert.deepEqual(empty.json.summary, { fixes: [], right: [], words: [], next: '', messageCount: 1 });
 
   const row = (await api('GET', '/api/conversations', { cookie: anna.cookie })).json.conversations[0];
   assert.equal(row.fixCount, null, 'no summary has been stored');
   assert.equal((await api('GET', `/api/conversation?id=${id}`, { cookie: anna.cookie })).json.summary, null);
+});
+
+test('mistakes come back in later sessions until they are got right on three separate occasions', async () => {
+  const anna = await newPerson(admin.cookie, 'mistakes-anna');
+  const ben = await newPerson(admin.cookie, 'mistakes-ben');
+  const DAY = 86400000;
+  const due = async (who) => (await api('POST', '/token', { cookie: who.cookie })).json.due;
+  // One session in which Anna says something, and the summary the model writes for it.
+  const session = async (text, summary, { daysAgo = 0, id = randomUUID() } = {}) => {
+    gemini.summary = { fixes: [], review: [], words: [], next: '', ...summary }; // first: the app may get there before us
+    await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id, mode: 'chat', messages: [say(text)] } });
+    await sqlRun('UPDATE conversations SET updated_at = $1 WHERE id = $2', [Date.now() - daysAgo * DAY, id]);
+    const res = await api('POST', '/api/conversations/summary', { cookie: anna.cookie, body: { id } });
+    assert.equal(res.status, 200);
+    return { id, summary: res.json.summary };
+  };
+  const married = { said: 'I am married with Tom', better: 'I am married to Tom', why: 'It is "married to".' };
+
+  assert.deepEqual(await due(anna), []);
+  const first = await session('Well, I am married with Tom.', { fixes: [{ ...married, known: 0 }] }, { daysAgo: 20 });
+  assert.deepEqual(first.summary.fixes, [{ ...married, again: false }]);
+  assert.ok(!gemini.asked.includes('Known mistakes'), 'there was nothing to look for yet');
+  assert.deepEqual(await due(anna), [married]);
+  assert.deepEqual(await due(ben), [], 'nobody else gets it');
+
+  // Got wrong again: still one mistake, now in the newer words.
+  const cousin = { said: 'she is married with a doctor', better: 'she is married to a doctor', why: 'It is "married to".' };
+  const second = await session('My cousin, she is married with a doctor', { fixes: [{ ...cousin, known: 1 }] }, { daysAgo: 15 });
+  assert.match(gemini.asked, /Known mistakes:\n1\. said "I am married with Tom"/);
+  assert.equal(second.summary.fixes[0].again, true);
+  assert.deepEqual(await due(anna), [cousin]);
+
+  // "Right" needs the learner's own words behind it, and a number that exists.
+  const ok = { known: 1, result: 'right', said: 'married to a nurse' };
+  const made = await session('Nothing about weddings today', { review: [ok, { ...ok, known: 9 }] }, { daysAgo: 14 });
+  assert.deepEqual(made.summary.right, []);
+
+  // Repeating what the tutor has just said is not getting it right.
+  const echo = randomUUID();
+  await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id: echo, messages: [
+    say('We say: he is married to a nurse. Can you repeat it?', 'tutor'), say('He is married to a nurse.')] } });
+  gemini.summary = { fixes: [], review: [ok], words: [], next: '' };
+  const echoed = await api('POST', '/api/conversations/summary', { cookie: anna.cookie, body: { id: echo } });
+  assert.deepEqual(echoed.json.summary.right, []);
+
+  const right = (daysAgo) => session("He's married to a nurse!", { review: [ok] }, { daysAgo });
+  assert.deepEqual((await right(12)).summary.right, ['she is married to a doctor']);
+  await right(11); // too soon to count
+  await right(9);
+  assert.deepEqual(await due(anna), [cousin], 'two times right is not enough');
+  const last = await right(1);
+  assert.deepEqual(await due(anna), [], 'learned');
+
+  // A learned mistake that returns is noticed, and deleting that session forgets it.
+  const relapse = await session('I was married with him', { fixes: [{ said: 'I was married with him', better: 'I was married to him', why: '', known: 1 }] });
+  assert.equal((await due(anna)).length, 1);
+  await api('POST', '/api/conversations/delete', { cookie: anna.cookie, body: { id: relapse.id } });
+  assert.deepEqual(await due(anna), []);
+
+  // More was said after the summary: it is written again and replaces what it said before.
+  await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id: last.id, messages: [say('a'), say('b')] } });
+  gemini.summary = { fixes: [], review: [], words: [], next: '' };
+  await api('POST', '/api/conversations/summary', { cookie: anna.cookie, body: { id: last.id } });
+  assert.equal((await due(anna)).length, 1, 'the third time right is gone, so it is open again');
+  const rows = await sqlRun('SELECT count(DISTINCT id)::int AS n FROM mistakes WHERE user_id = $1', [anna.id]);
+  assert.equal(rows[0].n, 1, 'one mistake all along');
+});
+
+test('a session closed without ending it gets its summary, its mistakes and an alert by itself', async () => {
+  const anna = await newPerson(admin.cookie, 'closed-anna');
+  const MINUTE = 60000;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const save = async (messages, minutesAgo, id = randomUUID()) => {
+    await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id, mode: 'chat', messages } });
+    await sqlRun('UPDATE conversations SET updated_at = $1 WHERE id = $2', [Date.now() - minutesAgo * MINUTE, id]);
+    return id;
+  };
+  const summaryOf = async (id) => (await api('GET', `/api/conversation?id=${id}`, { cookie: anna.cookie })).json.summary;
+  const written = async (id, count) => {
+    for (let i = 0; i < 50; i++) {
+      const summary = await summaryOf(id);
+      if (summary?.messageCount === count) return summary;
+      await wait(100);
+    }
+    assert.fail('the summary was never written');
+  };
+  const fix = { said: 'I am agree', better: 'I agree', why: '' };
+  gemini.summary = { fixes: [{ ...fix, known: 0 }], review: [], words: [], next: '' };
+
+  const running = await save([say('I am agree')], 5);
+  const silent = await save([say('Hello?', 'tutor')], 30);
+  const ancient = await save([say('I am agree')], 5 * 24 * 60);
+  const closed = await save([say('I am agree')], 11);
+  assert.deepEqual((await written(closed, 1)).fixes, [{ ...fix, again: false }]);
+  assert.deepEqual((await api('POST', '/token', { cookie: anna.cookie })).json.due, [fix]);
+  const news = (await api('GET', '/api/alerts', { cookie: anna.cookie })).json.alerts.filter((a) => a.title === 'Your summary is ready');
+  assert.deepEqual(news.map((a) => [a.link, a.read]), [[`/history?id=${closed}`, false]]);
+  await wait(500);
+  for (const id of [running, silent, ancient]) assert.equal(await summaryOf(id), null, 'still running, nothing said, or too old');
+
+  // A paused session that went on after its summary gets a new one.
+  await save([say('I am agree'), say('And I am agree with that too')], 11, closed);
+  await written(closed, 2);
+
+  // While the model fails, it waits longer each time instead of asking every round.
+  gemini.broken = true;
+  const before = gemini.calls;
+  const failing = await save([say('I am agree')], 11);
+  await wait(1000);
+  gemini.broken = false;
+  assert.equal(gemini.calls - before, 1);
+  await wait(500);
+  assert.equal(await summaryOf(failing), null, 'not yet: the second try waits twenty minutes');
+  await save([say('I am agree')], 21, failing);
+  await written(failing, 1);
 });
 
 test('alerts: a welcome, practice nearly used and used up (once each), read one or all, each person their own', async () => {
