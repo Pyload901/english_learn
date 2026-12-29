@@ -491,7 +491,7 @@ test('what a phone needs to install the app is served without signing in', async
   assert.equal(manifest.status, 200);
   assert.equal(manifest.json.display, 'standalone');
   for (const icon of manifest.json.icons) assert.equal((await api('GET', icon.src)).status, 200, icon.src);
-  for (const path of ['/sw.js', '/offline', '/icons/apple-touch-icon.png']) assert.equal((await api('GET', path)).status, 200, path);
+  for (const path of ['/sw.js', '/offline', '/theme.js', '/icons/apple-touch-icon.png']) assert.equal((await api('GET', path)).status, 200, path);
 });
 
 test('the account page needs a signed-in person', async () => {

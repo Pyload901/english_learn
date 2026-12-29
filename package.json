@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check db.js && node --check schema.js && node --check mistakes.js",
+    "check": "node --check server.js && node --check db.js && node --check schema.js && node --check mistakes.js && node --check theme.js",
     "db:generate": "drizzle-kit generate",
     "test": "node --test test/mistakes.test.js test/api.test.js"
   },

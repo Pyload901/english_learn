@@ -531,6 +531,7 @@ const routes = {
   'GET /icons/apple-touch-icon.png': (req, res) => sendIcon(res, 'apple-touch-icon.png'),
 
   'GET /style.css': (req, res) => sendFile(res, 'style.css', 'text/css'),
+  'GET /theme.js': (req, res) => sendFile(res, 'theme.js', 'text/javascript'),
   'GET /fonts/Figtree-Variable.woff2': (req, res) => sendFont(res, 'Figtree-Variable.woff2'),
   'GET /fonts/Gabarito-Variable.woff2': (req, res) => sendFont(res, 'Gabarito-Variable.woff2'),
 

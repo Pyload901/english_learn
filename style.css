@@ -9,7 +9,7 @@
 }
 
 :root {
-  /* Light only: the app looks the same whatever the device's theme is. */
+  /* Light unless the person picks dark on the Account page (theme.js); the device's theme is not followed. */
   color-scheme: light;
   /* A white page; areas are told apart by stepping the surface tone, not by lines or shadows. */
   --surface: #ffffff; --surface-container: #eff5f1; --surface-high: #dfeae4;
@@ -27,6 +27,17 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
   --space-6: 24px; --space-8: 32px; --space-12: 48px;
   --radius-sm: 12px; --radius-md: 20px; --radius-lg: 28px; --radius-xl: 40px; --radius-full: 999px;
+}
+/* The same roles in the dark: areas still step in tone, getting lighter as they come forward. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #101613; --surface-container: #1a231f; --surface-high: #28342e;
+  --ink: #e6eeea; --ink-muted: #a8b6af; --outline: #7d8c84;
+  --primary: #4fcfa5; --on-primary: #04281d;
+  --primary-container: #0f4a39; --on-primary-container: #c8f2e2;
+  --sun: #ffc93c; --on-sun: #3a2b00; --sun-container: #43350a; --on-sun-container: #ffe9ad;
+  --coral: #f77f62; --on-coral: #2b0d05;
+  --danger: #ff9d92;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

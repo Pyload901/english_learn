@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="English Tutor">
@@ -51,6 +52,17 @@
   </div>
   <p class="muted" id="mic-hint" hidden>Your microphones are listed here once you have allowed the microphone in a session.</p>
 
+  <h2 class="section-title">Appearance</h2>
+  <div class="rows">
+    <div class="row">
+      <span id="theme-label">Theme</span>
+      <span class="seg" id="theme" role="group" aria-labelledby="theme-label">
+        <button type="button" data-value="light">Light</button>
+        <button type="button" data-value="dark">Dark</button>
+      </span>
+    </div>
+  </div>
+
   <h2 class="section-title">Your practice</h2>
   <div class="rows">
     <a class="row" href="/alerts"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216ZM48,184c7.7-13.24,16-43.92,16-80a64,64,0,1,1,128,0c0,36.05,8.28,66.73,16,80Z"/></svg>Alerts</span><span class="value" id="alerts-count"></span></a>
@@ -74,6 +86,13 @@ function showAccent() {
 }
 for (const b of $('accent').children) b.onclick = () => { localStorage.setItem('accent', b.dataset.accent); showAccent(); };
 showAccent();
+
+function showTheme() {
+  for (const b of $('theme').children) b.setAttribute('aria-pressed', String(b.dataset.value === theme.now));
+}
+for (const b of $('theme').children) b.onclick = () => { theme.set(b.dataset.value); showTheme(); };
+addEventListener('storage', showTheme);
+showTheme();
 
 // Browsers only name the microphones after the person has allowed one.
 async function showMics() {

@@ -60,7 +60,7 @@ Explicitly undecided:
 ## Brand Commitments
 
 - Name: English Tutor.
-- The interface is light only, whatever the device's theme. Decided by the owner on 2026-12-24.
+- The interface is light unless the person picks dark on the Account page. It never follows the device's theme. Decided by the owner on 2026-12-24; the dark option was added on 2026-12-27.
 - Voice of the copy: plain and warm, addressed to "you", short sentences, no exclamation marks, no emoji. A correction is shown as what you said and a more natural way to say it, never as a mark or a score.
 
 ## Evidence on Hand
