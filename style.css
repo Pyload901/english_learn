@@ -9,7 +9,7 @@
 }
 
 :root {
-  /* Light only: the app looks the same whatever the device's theme is. */
+  /* Light unless the person picks dark on the Account page (theme.js); the device's theme is not followed. */
   color-scheme: light;
   /* A white page; areas are told apart by stepping the surface tone, not by lines or shadows. */
   --surface: #ffffff; --surface-container: #eff5f1; --surface-high: #dfeae4;
@@ -27,6 +27,17 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
   --space-6: 24px; --space-8: 32px; --space-12: 48px;
   --radius-sm: 12px; --radius-md: 20px; --radius-lg: 28px; --radius-xl: 40px; --radius-full: 999px;
+}
+/* The same roles in the dark: areas still step in tone, getting lighter as they come forward. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #101613; --surface-container: #1a231f; --surface-high: #28342e;
+  --ink: #e6eeea; --ink-muted: #a8b6af; --outline: #7d8c84;
+  --primary: #4fcfa5; --on-primary: #04281d;
+  --primary-container: #0f4a39; --on-primary-container: #c8f2e2;
+  --sun: #ffc93c; --on-sun: #3a2b00; --sun-container: #43350a; --on-sun-container: #ffe9ad;
+  --coral: #f77f62; --on-coral: #2b0d05;
+  --danger: #ff9d92;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -119,7 +130,8 @@ select:disabled { opacity: 0.45; cursor: default; }
 /* admin and history */
 .page { max-width: 820px; margin: 0 auto; padding: var(--space-6) var(--space-4) var(--space-12); }
 .topbar { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
-.topbar h1 { font-size: clamp(22px, 6.4vw, 28px); line-height: 34px; margin: 0; white-space: nowrap; }
+.topbar h1 { font-size: clamp(22px, 6.4vw, 28px); line-height: 34px; margin: 0; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.topbar .btn { flex: none; }
 .page.narrow { max-width: 640px; }
 
 /* settings and the like: one tinted block, a row per thing */
@@ -146,6 +158,8 @@ a.row:hover { background: var(--surface-high); }
 .fix s { font-size: 14px; line-height: 20px; }
 .fix b { font: 600 16px/24px var(--font-sans); }
 .fix small { font-size: 13px; line-height: 18px; }
+.right { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-2); }
+.right li { background: var(--surface-container); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); font: 600 16px/24px var(--font-sans); }
 .words { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .words span { padding: var(--space-2) 14px; border-radius: var(--radius-full); background: var(--surface-container); font: 600 14px/20px var(--font-sans); }
 /* alerts: new ones sit on a tinted block with a coral dot */
@@ -190,3 +204,31 @@ td.empty { padding: var(--space-4) var(--space-3); font-size: 14px; }
 .conv-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
 .conv-head h2 { margin: 0; }
 .conv-head p { margin: 2px 0 0; }
+
+/* missions: the goal and the phrases to use, before, during and after the scene */
+.goal-text { margin: 0; font: 600 18px/26px var(--font-sans); text-wrap: balance; }
+.phrases { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.phrases li { display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: var(--radius-full); background: var(--surface-container); font: 600 14px/20px var(--font-sans); }
+.phrases li.used { background: var(--primary-container); color: var(--on-primary-container); }
+.phrases li.used::before { content: "✓"; }
+.fix.done { background: var(--surface-container); color: var(--ink); }
+
+/* progress */
+.days { display: grid; grid-template-columns: repeat(14, 1fr); gap: 6px; max-width: 420px; }
+.days span { aspect-ratio: 1; border-radius: var(--radius-full); background: var(--surface-high); }
+.days .on { background: var(--primary); }
+.area { background: var(--surface-container); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); }
+.area + .area { margin-top: var(--space-2); }
+.area p { margin: 0; }
+.area .quote { padding-left: var(--space-3); box-shadow: inset 3px 0 0 var(--surface-high); overflow-wrap: anywhere; }
+.area .quote small { display: block; font: 500 12px/16px var(--font-sans); color: var(--ink-muted); }
+
+/* groups */
+.under { display: block; font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
+.inline label { flex: 1; min-width: 220px; }
+.link { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--surface-container); }
+.link code { flex: 1; min-width: 200px; overflow-wrap: anywhere; font: 14px/20px ui-monospace, monospace; }
+details { margin-top: var(--space-3); }
+summary { cursor: pointer; padding: var(--space-3) 0; font: 600 14px/20px var(--font-sans); color: var(--primary); }
+.card ul { margin: 0; padding-left: var(--space-6); font-size: 14px; line-height: 22px; }

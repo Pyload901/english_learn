@@ -3,12 +3,16 @@
 A web app for practising spoken English with a voice tutor on the Gemini Live API. Open the page, tap what you want to practise, and speak.
 
 - **Home:** choose a practice; tapping it starts the session. The first time, a screen explains the microphone before the browser asks for it.
+- **Missions:** a scene with a goal, such as getting your manager to move a deadline, and three phrases to try. The tutor plays the other person and corrects nothing. The summary says whether the goal was reached, which phrases were used and what to fix, and offers a second try with a twist right away, with those corrections on screen. What is got right in that second try does not count toward learning it: it has to come back another day. The missions are in `missions.js`; adding one there is all it takes.
+- **Check-in:** three open questions without help, offered at the start and then every four weeks. From the second one on, its summary puts quotes from the first one next to new ones and says what changed, or that nothing did. Quotes that are not in the transcripts are dropped. It gives no grades.
+- **Progress:** days practised in the last four weeks, old mistakes next to how the person says it now, check-ins, and what still comes back.
 - **Conversation:** pause, resume, ask for feedback, end the session.
 - **Session summary:** ending a session opens its written summary: what to fix, words picked up, what to practise next, and the conversation itself. It is written once by a text model (`SUMMARY_MODEL`) and kept; its tokens count toward the person's day.
+- **Mistakes that come back:** what a summary corrects is remembered. When a mistake is due, the tutor steers a later conversation toward it without saying so (up to three per session, not in Pronunciation), and the summary says whether it came back or was got right. After being got right it waits 2 days, then 7; the third time right it counts as learned. Getting it wrong starts it again. The rules are in `mistakes.js`. A mistake is recorded when the session's summary is written; if someone closes the app without ending the session, the app writes that summary by itself about ten minutes later and leaves an alert. Deleting a session also deletes what it recorded.
 - **History:** every session, each opening its summary.
 - **Alerts:** the bell on Home. The app writes an alert when a summary is ready, when 80% of the day's practice is used, when it is all used, and when an admin changes the person's daily limit. New accounts get a welcome.
 - **Install:** the app is a PWA. On a phone, "Add to Home screen" (or the browser's Install) gives it its own icon and opens it without the browser's bars. It still needs the internet; with no connection it shows a "No connection" page. The icons in `icons/` are placeholders.
-- **Your account:** tutor accent, microphone, sign out. Accent and microphone are kept in the browser, not in the account.
+- **Your account:** tutor accent, microphone, light or dark, groups, sign out. Accent, microphone and theme are kept in the browser, not in the account.
 
 ## Accounts
 
@@ -18,13 +22,21 @@ People sign in with an email and password. New accounts need an invite link, whi
 - **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 500,000, resets at midnight UTC). An admin can change it per person or disable an account.
 - **Forgotten password:** there is no reset by email yet.
 
+### Teachers and groups
+
+An admin makes someone a teacher on the **Admin** page. A teacher creates groups (**Your account → Groups you teach**) and sends each group's link to the students, who need an account of their own and join by themselves.
+
+- **What a teacher sees,** from the day each student joins: the days they practise, the missions they reach, and their corrected mistakes (a short quote and the better version), plus which kinds of mistake the group shares. Never a conversation, what a check-in shows, or anything from before joining. The join page says so before the student accepts; `join.html` and the `/api/teacher/*` routes must keep saying and doing the same.
+- **What a teacher can do:** assign missions, which appear on the students' Home until they reach the goal, and remove someone from the group. A student can leave at any time.
+- Admins can have groups too, but nobody sees another teacher's group.
+
 Passwords are stored as salted scrypt hashes.
 
-Conversations are saved per person (the newest 200 are kept). Each person can re-read or delete their own on the **History** page.
+Conversations are saved per person (the newest 200 are kept; check-ins are counted apart). Each person can re-read or delete their own on the **History** page.
 
 ## Data
 
-Everything lives in a Postgres database: accounts, sessions, invites, daily usage and saved conversations. The app keeps no files of its own, so it can be redeployed, restarted or run as several copies without losing anything.
+Everything lives in a Postgres database: accounts, sessions, invites, daily usage, saved conversations, mistakes and groups. The app keeps no files of its own, so it can be redeployed, restarted or run as several copies without losing anything.
 
 ### Changing the database
 
@@ -84,6 +96,7 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
 | `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
 | `SUMMARY_MODEL` | Text model that writes session summaries (default `gemini-flash-lite-latest`). |
+| `CATCH_UP_SECONDS` | How often to look for sessions closed without ending them, to write their summary. Default 60. |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |
 
 The image must include every `.js`, `.html` and `.css` file in the repository root, **the `migrations/` folder** (the app will not start without it), the `fonts/` folder (without it the pages fall back to the system font), and `manifest.webmanifest` with the `icons/` folder (without them the app cannot be installed on a phone). The app container needs no volume.

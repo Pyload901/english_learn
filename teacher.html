@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Your groups</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="English Tutor">
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
+</head>
+<body>
+<main class="page">
+  <div class="topbar">
+    <h1 id="title">Your groups</h1>
+    <a class="btn small" id="back" href="/">Back to practice</a>
+  </div>
+  <div class="error" id="error" role="alert"></div>
+  <div id="view"><p class="muted">Loading…</p></div>
+</main>
+
+<script src="/page.js"></script>
+<script type="module">
+import { MISSIONS } from '/missions.js';
+
+const groupLink = (id) => `/teacher?group=${encodeURIComponent(id)}`;
+const names = {
+  verbs: 'Verbs', prepositions: 'Prepositions', articles: 'Articles', 'false friends': 'False friends',
+  'word order': 'Word order', 'word choice': 'Word choice', other: 'Other',
+};
+function heading(text, backTo, backText) {
+  $('title').textContent = text;
+  document.title = `English Tutor — ${text}`;
+  if (backTo) Object.assign($('back'), { href: backTo, textContent: backText });
+}
+
+async function showGroups() {
+  const { groups } = await api('/api/teacher');
+  const name = el('input', { id: 'name', maxLength: 60, required: true, autocomplete: 'off' });
+  const create = el('button', { className: 'primary', textContent: 'Create group' });
+  const form = el('form', { className: 'inline' }, el('label', { textContent: 'Name of the group' }, name), create);
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    act(create, async () => { location.href = groupLink((await api('/api/teacher/group', { name: name.value })).id); });
+  };
+  show(
+    groups.length
+      ? el('div', { className: 'rows' }, ...groups.map((g) => el('a', { className: 'row', href: groupLink(g.id) },
+        el('span', { textContent: g.name }), el('span', { className: 'value', textContent: many(g.people, 'person', 'people') }))))
+      : muted('Create a group and send its link to your students. You will see how often they practise, which mistakes the group shares, and which missions they reach.'),
+    title('New group'), form);
+}
+
+async function showGroup(id) {
+  const g = await api(`/api/teacher/group?id=${encodeURIComponent(id)}`);
+  heading(g.name, '/teacher', 'All groups');
+  const reload = () => showGroup(id);
+  const link = `${location.origin}/join?code=${encodeURIComponent(g.code)}`;
+  const copy = el('button', { className: 'small', textContent: 'Copy link' });
+  copy.onclick = () => act(copy, async () => {
+    try { await navigator.clipboard.writeText(link); } catch { throw problem('Could not copy it. Select the link and copy it by hand.'); }
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy link'; }, 1500);
+  });
+
+  const missionRow = (m, a) => {
+    const button = el('button', { className: 'small', textContent: a ? 'Remove' : 'Assign', ariaLabel: `${a ? 'Remove' : 'Assign'} ${m.title}` });
+    button.onclick = () => act(button, async () => { await api('/api/teacher/assign', { group: id, mission: m.id, on: !a }); await reload(); });
+    return el('div', { className: 'row' },
+      el('span', {}, m.title, el('small', { className: 'under', textContent: a ? `Reached by ${a.done} of ${g.people.length}` : m.goal })), button);
+  };
+  const assigned = g.assigned.map((a) => [MISSIONS.find((m) => m.id === a.mission), a]).filter(([m]) => m);
+  const others = MISSIONS.filter((m) => !g.assigned.some((a) => a.mission === m.id));
+
+  const remove = el('button', { className: 'danger', textContent: 'Delete group' });
+  remove.onclick = () => {
+    if (confirm(`Delete “${g.name}”? The students keep their accounts and their practice.`)) {
+      act(remove, async () => { await api('/api/teacher/group/delete', { id }); location.replace('/teacher'); });
+    }
+  };
+
+  show(
+    muted('Send this link to your students. Each one needs an account, and is told what you can see before joining.'),
+    el('div', { className: 'link' }, el('code', { textContent: link }), copy),
+
+    title('What the group needs'),
+    ...(g.topics.length ? [
+      el('div', { className: 'rows' }, ...g.topics.map((t) => el('div', { className: 'row' },
+        el('span', { textContent: names[t.topic] || t.topic }),
+        el('span', { className: 'value', textContent: `${t.people} of ${many(g.people.length, 'student')}` })))),
+      muted('How many students still have an open mistake of each kind.'),
+    ] : [muted('Once your students practise, this shows which kinds of mistake they share.')]),
+
+    title('Students'),
+    g.people.length ? el('div', { className: 'table-wrap' }, el('table', {},
+      el('thead', {}, el('tr', {}, ...['Student', 'Days, last two weeks', 'Last practice', 'Missions', 'Mistakes open', 'Learned'].map((t) => el('th', { textContent: t })))),
+      el('tbody', {}, ...g.people.map((p) => el('tr', {},
+        el('td', {}, el('a', { href: `${groupLink(id)}&person=${encodeURIComponent(p.id)}`, textContent: p.email })),
+        el('td', { className: 'num', textContent: p.days }),
+        el('td', { textContent: p.lastDay ? plainDay(p.lastDay) : 'Not yet' }),
+        el('td', { className: 'num', textContent: g.assigned.length ? `${p.done} of ${g.assigned.length}` : '—' }),
+        el('td', { className: 'num', textContent: p.open }),
+        el('td', { className: 'num', textContent: p.learned })))))) : muted('Nobody has joined yet.'),
+
+    title('Missions you gave them'),
+    assigned.length ? el('div', { className: 'rows' }, ...assigned.map(([m, a]) => missionRow(m, a)))
+      : muted('None yet. A mission you assign appears on your students’ Home until they reach its goal.'),
+    el('details', {}, el('summary', { textContent: 'Assign a mission' }), el('div', { className: 'rows' }, ...others.map((m) => missionRow(m)))),
+    el('div', { className: 'actions' }, remove));
+}
+
+async function showPerson(groupId, id) {
+  const p = await api(`/api/teacher/person?group=${encodeURIComponent(groupId)}&id=${encodeURIComponent(id)}`);
+  heading(p.email, groupLink(groupId), 'Back to group');
+  const remove = el('button', { className: 'danger', textContent: 'Remove from the group' });
+  remove.onclick = () => {
+    if (confirm(`Remove ${p.email} from “${p.group}”? They keep their account.`)) {
+      act(remove, async () => { await api('/api/teacher/remove', { group: groupId, id }); location.replace(groupLink(groupId)); });
+    }
+  };
+  const done = MISSIONS.filter((m) => p.missions[m.id]);
+  const learned = p.mistakes.filter((m) => m.state === 'learned');
+  const open = p.mistakes.filter((m) => m.state !== 'learned');
+  show(
+    muted(`${p.email}. In ${p.group} since ${day(p.joinedAt)}. ${many(p.days.length, 'day')} of practice since then${p.days.length ? `, the last on ${plainDay(p.days.at(-1))}` : ''}.`),
+    title('Still coming back'),
+    ...(open.length ? open.map((m) => mistakeCard(m)) : [muted('Nothing at the moment.')]),
+    title('Learned'),
+    ...(learned.length ? learned.map((m) => mistakeCard(m, true)) : [muted('A mistake counts as learned when it is said right on three separate days.')]),
+    title('Missions'),
+    done.length ? el('div', { className: 'rows' }, ...done.map((m) => el('div', { className: 'row' },
+      el('span', { textContent: m.title }), el('span', { className: 'value', textContent: p.missions[m.id] === 'reached' ? 'Goal reached' : 'Tried' })))) : muted('None yet.'),
+    el('div', { className: 'actions' }, remove));
+}
+
+const group = query.get('group');
+const person = query.get('person');
+open(() => (group && person ? showPerson(group, person) : group ? showGroup(group) : showGroups()));
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="English Tutor">
@@ -51,11 +52,29 @@
   </div>
   <p class="muted" id="mic-hint" hidden>Your microphones are listed here once you have allowed the microphone in a session.</p>
 
+  <h2 class="section-title">Appearance</h2>
+  <div class="rows">
+    <div class="row">
+      <span id="theme-label">Theme</span>
+      <span class="seg" id="theme" role="group" aria-labelledby="theme-label">
+        <button type="button" data-value="light">Light</button>
+        <button type="button" data-value="dark">Dark</button>
+      </span>
+    </div>
+  </div>
+
   <h2 class="section-title">Your practice</h2>
   <div class="rows">
     <a class="row" href="/alerts"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216ZM48,184c7.7-13.24,16-43.92,16-80a64,64,0,1,1,128,0c0,36.05,8.28,66.73,16,80Z"/></svg>Alerts</span><span class="value" id="alerts-count"></span></a>
+    <a class="row" href="/progress"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M40 200V56M40 200h176M80 160l40-44 32 28 56-64"/></svg>Progress</span></a>
     <a class="row" href="/history"><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/></svg>History</span><span class="value" id="sessions"></span></a>
     <a class="row" id="admin-link" href="/admin" hidden><span class="lead"><svg class="icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Zm-16.1-6.5a73.93,73.93,0,0,1,0,8.68,8,8,0,0,0,1.74,5.48l14.19,17.73a91.57,91.57,0,0,1-6.23,15L187,173.11a8,8,0,0,0-5.1,2.64,74.11,74.11,0,0,1-6.14,6.14,8,8,0,0,0-2.64,5.1l-2.51,22.58a91.32,91.32,0,0,1-15,6.23l-17.74-14.19a8,8,0,0,0-5-1.75h-.48a73.93,73.93,0,0,1-8.68,0,8,8,0,0,0-5.48,1.74L100.45,215.8a91.57,91.57,0,0,1-15-6.23L82.89,187a8,8,0,0,0-2.64-5.1,74.11,74.11,0,0,1-6.14-6.14,8,8,0,0,0-5.1-2.64L46.43,170.6a91.32,91.32,0,0,1-6.23-15l14.19-17.74a8,8,0,0,0,1.74-5.48,73.93,73.93,0,0,1,0-8.68,8,8,0,0,0-1.74-5.48L40.2,100.45a91.57,91.57,0,0,1,6.23-15L69,82.89a8,8,0,0,0,5.1-2.64,74.11,74.11,0,0,1,6.14-6.14A8,8,0,0,0,82.89,69L85.4,46.43a91.32,91.32,0,0,1,15-6.23l17.74,14.19a8,8,0,0,0,5.48,1.74,73.93,73.93,0,0,1,8.68,0,8,8,0,0,0,5.48-1.74L155.55,40.2a91.57,91.57,0,0,1,15,6.23L173.11,69a8,8,0,0,0,2.64,5.1,74.11,74.11,0,0,1,6.14,6.14,8,8,0,0,0,5.1,2.64l22.58,2.51a91.32,91.32,0,0,1,6.23,15l-14.19,17.74A8,8,0,0,0,199.87,123.66Z"/></svg>Admin</span><span class="value">Invites and people</span></a>
+  </div>
+
+  <div id="groups-box" hidden>
+    <h2 class="section-title">Groups</h2>
+    <div class="rows" id="groups"></div>
+    <p class="muted" id="groups-note" hidden>Your teacher sees the days you practise, your missions and your corrected mistakes. Never your conversations.</p>
   </div>
 
   <div class="error" id="error" role="alert"></div>
@@ -74,6 +93,13 @@ function showAccent() {
 }
 for (const b of $('accent').children) b.onclick = () => { localStorage.setItem('accent', b.dataset.accent); showAccent(); };
 showAccent();
+
+function showTheme() {
+  for (const b of $('theme').children) b.setAttribute('aria-pressed', String(b.dataset.value === theme.now));
+}
+for (const b of $('theme').children) b.onclick = () => { theme.set(b.dataset.value); showTheme(); };
+addEventListener('storage', showTheme);
+showTheme();
 
 // Browsers only name the microphones after the person has allowed one.
 async function showMics() {
@@ -105,6 +131,35 @@ function initials(email) {
   return two.toUpperCase();
 }
 
+// The groups the person is in, each with a way out, and the way to their own for a teacher.
+async function showGroups(teacher) {
+  const { groups } = await (await fetch('/api/groups')).json();
+  const row = (tag, text) => {
+    const node = document.createElement(tag);
+    node.className = 'row';
+    node.append(Object.assign(document.createElement('span'), { textContent: text }));
+    return node;
+  };
+  const rows = groups.map((g) => {
+    const node = row('div', g.name);
+    const leave = Object.assign(document.createElement('button'), { className: 'small', type: 'button', textContent: 'Leave' });
+    leave.onclick = async () => {
+      if (!confirm(`Leave “${g.name}”? ${g.teacher} will not see your practice any more.`)) return;
+      leave.disabled = true;
+      const res = await fetch('/api/leave', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: g.id }) }).catch(() => null);
+      if (res?.ok) return showGroups(teacher);
+      leave.disabled = false;
+      $('error').textContent = 'Could not leave the group. Check your connection and try again.';
+    };
+    node.append(leave);
+    return node;
+  });
+  if (teacher) rows.push(Object.assign(row('a', 'Groups you teach'), { href: '/teacher' }));
+  $('groups').replaceChildren(...rows);
+  $('groups-note').hidden = !groups.length;
+  $('groups-box').hidden = !rows.length;
+}
+
 async function load() {
   try {
     const res = await fetch('/api/me');
@@ -118,6 +173,7 @@ async function load() {
     $('alerts-count').textContent = me.unreadAlerts ? `${me.unreadAlerts} new` : '';
     const share = me.usage.limit ? Math.min(100, Math.round((me.usage.used / me.usage.limit) * 100)) : 0;
     $('today').textContent = `${share}% of today used`;
+    await showGroups(me.teacher);
     const list = await (await fetch('/api/conversations')).json();
     const n = list.conversations.length;
     $('sessions').textContent = `${n} ${n === 1 ? 'session' : 'sessions'}`;

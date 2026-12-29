@@ -2,10 +2,12 @@
 // so the real API key never reaches the browser.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { scrypt, randomBytes, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
 import * as db from './db.js';
+import { readMistakes, dueMistakes, knownMistakes, groupTopics, TOPICS } from './mistakes.js';
+import { missionById, phrasesUsed, CHECKIN_EVERY_DAYS } from './missions.js';
 
 try {
   process.loadEnvFile(new URL('.env', import.meta.url));
@@ -219,6 +221,13 @@ async function requireAdmin(req) {
   return user;
 }
 
+// Admins may have groups too. Every group is still only its own teacher's.
+async function requireTeacher(req) {
+  const user = await requireUser(req);
+  if (!user.teacher && !user.admin) throw new HttpError(403, 'Teachers only.');
+  return user;
+}
+
 const limitFor = (user) => user.dailyLimit ?? DAILY_TOKEN_LIMIT;
 
 async function usageSummary(user) {
@@ -290,10 +299,57 @@ The transcript comes from speech recognition, so ignore punctuation, capital let
 
 Return:
 - fixes: the learner's most important mistakes, at most 3, the ones that matter most for sounding natural. For each: "said" is what the learner said, quoted from the transcript and kept short; "better" is how a native speaker would say it; "why" is one short plain sentence. If the learner made no real mistakes, return an empty list. Never invent a mistake.
+  "topic" is the kind of mistake: "verbs" (tense, form, agreement, gerund or infinitive), "prepositions", "articles", "false friends" (a word that looks like a Spanish one but means something else), "word order", "word choice", or "other".
+  "known" is the number of the known mistake it repeats, or 0. It repeats one when it breaks the same rule or misuses the same word, even in a different sentence. If the learner corrected themselves only after the tutor pointed at the problem, it is still a mistake.
+- review: one entry for every known mistake listed before the transcript, in the same order; an empty list if there are none. Look through all the Learner lines for the same rule or the same word, in any sentence. "known" is its number. "result" is one of:
+  "wrong": they made the mistake again at least once, even if they corrected it afterwards.
+  "right": they used that rule or word correctly the first time, with no help.
+  "helped": they only said it correctly after the tutor had said the correct version, asked them to repeat it, or pointed at the problem.
+  "unused": it did not come up.
+  "said" is what the learner said, copied word for word from one Learner line; empty for "unused".
 - words: up to 5 useful words or phrases the tutor taught or suggested during the session, exactly as the tutor said them. Empty if there were none.
 - next: one sentence saying what to practise next time, built on the fixes. Speak to the learner as "you".
 
 Write in plain English. No exclamation marks.`;
+
+// Added for a mission: did the learner get done what the scene was about?
+const missionTask = (mission, again) => `
+
+This session was a role-play. The learner was told: "${mission.brief}${again ? ` ${mission.twist.brief}` : ''}" Their goal: "${mission.goal}" The tutor played the other person and did not correct anything.
+Also return "mission":
+- reached: true only if, by the end of the transcript, the learner got there through what they said and the other person clearly accepted it. If the scene stopped before that, it is false.
+- why: one short sentence to the learner, as "you". If they reached it, what they said that worked. If not, what was missing.`;
+
+// Added for a check-in: what it shows, and how that differs from the first one.
+const AREAS = ['Connecting ideas', 'Word choice', 'Grammar'];
+const checkinTask = (compared) => `
+
+This session was a check-in: the learner answered open questions without any help, so that their English can be compared over the months.${compared ? ' The transcript of their first check-in comes before the one of today. Everything above is only about today; use the first one only for "then" and "change".' : ''}
+Also return "checkin", with one entry for each of these areas, in this order: ${AREAS.map((a) => `"${a}"`).join(', ')}.
+- area: the name of the area.
+- now: a quote from today that shows it well, one sentence at most, copied word for word from one Learner line.
+- note: one plain sentence to the learner, as "you", about what that quote shows. Say what is there, good or not yet, in everyday words rather than grammar terms. No grades, levels or scores.
+${compared ? `- then: a quote from the first check-in that shows the same area, copied word for word from one Learner line.
+- change: one plain sentence to the learner about the difference between the two. If there is no clear difference, or it got worse, say that. Never flatter.` : '- then and change: leave both empty.'}`;
+
+const TASK_SHAPES = {
+  mission: {
+    type: 'object',
+    properties: { reached: { type: 'boolean' }, why: { type: 'string' } },
+    required: ['reached', 'why'],
+  },
+  checkin: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        area: { type: 'string', enum: AREAS }, now: { type: 'string' }, note: { type: 'string' },
+        then: { type: 'string' }, change: { type: 'string' },
+      },
+      required: ['area', 'now', 'note', 'then', 'change'],
+    },
+  },
+};
 
 const SUMMARY_SHAPE = {
   type: 'object',
@@ -302,42 +358,155 @@ const SUMMARY_SHAPE = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' } },
-        required: ['said', 'better', 'why'],
+        properties: {
+          said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' },
+          topic: { type: 'string', enum: TOPICS }, known: { type: 'integer' },
+        },
+        required: ['said', 'better', 'why', 'topic', 'known'],
+      },
+    },
+    review: {
+      type: 'array', // one entry per known mistake: left to choose, the model skips some
+      items: {
+        type: 'object',
+        properties: { known: { type: 'integer' }, result: { type: 'string', enum: ['wrong', 'right', 'helped', 'unused'] }, said: { type: 'string' } },
+        required: ['known', 'result', 'said'],
       },
     },
     words: { type: 'array', items: { type: 'string' } },
     next: { type: 'string' },
   },
-  required: ['fixes', 'words', 'next'],
+  required: ['fixes', 'review', 'words', 'next'],
 };
 
 const MAX_SUMMARY_CHARS = 24000; // the end of a long session says the most about where the learner is now
 const line = (v, n) => (typeof v === 'string' ? clip(plain(v).replace(/\s+/g, ' ').trim(), n) : '');
 
-// The model's answer is never trusted as-is: wrong shapes become an empty summary.
-function cleanSummary(value, messageCount) {
-  const list = (v) => (Array.isArray(v) ? v : []);
-  const fixes = list(value?.fixes)
-    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200) }))
-    .filter((f) => f.said && f.better).slice(0, 3);
-  const words = [...new Set(list(value?.words).map((w) => line(w, 60)).filter(Boolean))].slice(0, 5);
-  return { fixes, words, next: line(value?.next, 300), messageCount };
+// Lower case, letters and digits only, so a quote matches however it was punctuated.
+const bare = (text) => ` ${text.toLowerCase().replace(/['\u2019]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+
+// Repeating the tutor is not knowing it, and the model often misses the difference.
+// An echo shares three words in a row with one of the tutor's last two turns.
+function isEcho(quote, before) {
+  const heard = before.filter((m) => m.role === 'tutor').slice(-2).map((m) => bare(m.text));
+  const words = bare(quote).trim().split(' ');
+  const size = Math.min(3, words.length);
+  for (let i = 0; i + size <= words.length; i++) {
+    const run = ` ${words.slice(i, i + size).join(' ')} `;
+    if (heard.some((text) => text.includes(run))) return true;
+  }
+  return false;
 }
 
-async function writeSummary(messages) {
-  let transcript = messages.map((m) => `${m.role === 'me' ? 'Learner' : 'Tutor'}: ${m.text}`).join('\n');
-  if (transcript.length > MAX_SUMMARY_CHARS) transcript = transcript.slice(-MAX_SUMMARY_CHARS);
-  const result = await ai.models.generateContent({
+// Where the learner said something, or -1. A quote that is not in the transcript proves nothing.
+const whereSaid = (quote, messages) => (bare(quote).trim()
+  ? messages.findIndex((m) => m.role === 'me' && bare(m.text).includes(bare(quote))) : -1);
+
+// The model's answer is never trusted as-is: wrong shapes become an empty summary.
+// known is the numbered list the model was given. retryOf is the first try of a
+// mission played again. Returns the summary to keep and what the session says
+// about each mistake, new or known, one entry per mistake.
+function cleanSummary(value, messages, known = [], retryOf = null) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const knownAs = (n) => (Number.isInteger(n) ? known[n - 1] : undefined);
+  const evidence = new Map();
+
+  const fixes = list(value?.fixes)
+    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200), topic: f?.topic, old: knownAs(f?.known) }))
+    .filter((f) => f.said && f.better).slice(0, 3)
+    .map(({ old, topic, ...fix }) => {
+      const id = old?.id || randomUUID();
+      if (!evidence.has(id)) evidence.set(id, { id, result: 'wrong', ...fix, topic: TOPICS.includes(topic) ? topic : 'other' });
+      return { ...fix, again: Boolean(old) };
+    });
+
+  const saidAt = (quote) => whereSaid(quote, messages);
+  const right = [];
+  for (const wanted of ['wrong', 'right']) { // "wrong" first: it wins if the model says both
+    for (const item of list(value?.review)) {
+      const old = knownAs(item?.known);
+      const said = line(item?.said, 200);
+      if (!old || item.result !== wanted || evidence.has(old.id) || saidAt(said) < 0) continue;
+      if (wanted === 'right' && isEcho(said, messages.slice(0, saidAt(said)))) continue;
+      if (wanted === 'right') {
+        right.push(old.better);
+        // A second try comes right after reading these corrections, with them on
+        // screen. Getting them right there is good news, but not proof of knowing them.
+        if (retryOf && old.session === retryOf) continue;
+        evidence.set(old.id, { id: old.id, result: 'right', said });
+      } else {
+        evidence.set(old.id, { id: old.id, result: 'wrong', said, better: old.better, why: old.why, topic: old.topic });
+      }
+    }
+  }
+
+  const words = [...new Set(list(value?.words).map((w) => line(w, 60)).filter(Boolean))].slice(0, 5);
+  return {
+    summary: { fixes, right, words, next: line(value?.next, 300), messageCount: messages.length },
+    evidence: [...evidence.values()],
+  };
+}
+
+// ---------- check-ins ----------
+// Less than this and there is nothing to compare.
+const CHECKIN_WORDS = 60;
+const learnerTurns = (messages) => messages.filter((m) => m.role === 'me').map((m) => bare(m.text).trim().split(' ').length);
+const totalWords = (messages) => learnerTurns(messages).reduce((a, b) => a + b, 0);
+const wordsPerAnswer = (messages) => Math.round(totalWords(messages) / Math.max(1, learnerTurns(messages).length));
+
+// first: the person's first check-in, or null when this one is it. Quotes that
+// cannot be found in the transcripts are left out.
+function cleanCheckin(value, messages, first) {
+  const areas = [];
+  for (const area of AREAS) {
+    const item = (Array.isArray(value) ? value : []).find((a) => a?.area === area);
+    const now = line(item?.now, 300);
+    const note = line(item?.note, 300);
+    if (!note || whereSaid(now, messages) < 0) continue;
+    const then = line(item.then, 300);
+    const change = line(item.change, 300);
+    const compared = first && change && whereSaid(then, first.messages) >= 0;
+    areas.push({ area, now, note, ...(compared ? { then, change } : {}) });
+  }
+  return {
+    words: wordsPerAnswer(messages), areas,
+    ...(first ? { before: wordsPerAnswer(first.messages), firstAt: first.startedAt } : {}),
+  };
+}
+
+const asTranscript = (messages) => messages.map((m) => `${m.role === 'me' ? 'Learner' : 'Tutor'}: ${m.text}`).join('\n')
+  .slice(-MAX_SUMMARY_CHARS);
+
+// task: null, or what a mission or a check-in needs on top:
+// { kind: 'mission' | 'checkin', prompt, first }.
+async function writeSummary(messages, known, task) {
+  const transcript = asTranscript(messages);
+  const earlier = known.map((m, i) => `${i + 1}. said "${m.said}", better "${m.better}"${m.why ? ` (${m.why})` : ''}`).join('\n');
+  const ask = () => ai.models.generateContent({
     model: SUMMARY_MODEL,
-    contents: transcript,
+    contents: [
+      known.length ? `Known mistakes:\n${earlier}\n\n` : '',
+      task?.first ? `First check-in:\n${asTranscript(task.first.messages)}\n\n` : '',
+      known.length || task?.first ? `Transcript${task?.first ? ' of today' : ''}:\n` : '',
+      transcript,
+    ].join(''),
     config: {
-      systemInstruction: SUMMARY_PROMPT,
+      systemInstruction: SUMMARY_PROMPT + (task?.prompt || ''),
       responseMimeType: 'application/json',
-      responseSchema: SUMMARY_SHAPE,
+      responseSchema: task ? {
+        ...SUMMARY_SHAPE,
+        properties: { ...SUMMARY_SHAPE.properties, [task.kind]: TASK_SHAPES[task.kind] },
+        required: [...SUMMARY_SHAPE.required, task.kind],
+      } : SUMMARY_SHAPE,
       temperature: 0.2,
       httpOptions: { timeout: 30000 }, // someone is watching "Writing your summary…"
     },
+  });
+  // "High demand" usually passes in a moment, and someone is waiting: try once more.
+  const result = await ask().catch(async (err) => {
+    if (err?.status !== 503) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return ask();
   });
   const used = result.usageMetadata || {};
   return {
@@ -350,7 +519,7 @@ async function writeSummary(messages) {
 // ---------- alerts ----------
 const MODE_NAMES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
 };
 const NUMBERS = ['Nothing', 'One thing', 'Two things', 'Three things'];
 const utcDay = () => new Date().toISOString().slice(0, 10);
@@ -377,15 +546,118 @@ async function countUsage(user, added) {
   return { used: now, limit };
 }
 
-function summaryAlert(conversation, summary) {
+function summaryAlert(conversation, summary, seen) {
   const minutes = Math.max(1, Math.round((conversation.updatedAt - conversation.startedAt) / 60000));
-  const mode = MODE_NAMES[conversation.mode] || 'Conversation';
+  const mode = missionById(conversation.mission)?.title || MODE_NAMES[conversation.mode] || 'Conversation';
   return {
     key: `summary:${conversation.id}`, title: 'Your summary is ready',
     body: `${mode}, ${minutes} min. ${NUMBERS[summary.fixes.length] || `${summary.fixes.length} things`} to fix.`,
     link: `/history?id=${conversation.id}`, action: 'Open summary',
-    seen: true, // it is written while the person is looking at it
+    seen,
   };
+}
+
+// Writes a session's summary, keeps it with what it says about the person's
+// mistakes, and counts its tokens. seen: the person is waiting for it on screen.
+async function summarise(user, conversation, seen) {
+  const { id, messages, retryOf } = conversation;
+  const known = knownMistakes(readMistakes(await db.mistakeEvidence(user.id, id)));
+  const mission = conversation.mode === 'mission' ? missionById(conversation.mission) : null;
+  const longEnough = conversation.mode === 'checkin' && totalWords(messages) >= CHECKIN_WORDS;
+  let task = null;
+  if (mission) task = { kind: 'mission', prompt: missionTask(mission, retryOf) };
+  if (longEnough) {
+    // Compared with the first one, unless this is it (its summary can be written again).
+    const [oldest] = await db.listCheckins(user.id, id);
+    const first = oldest && oldest.startedAt < conversation.startedAt ? await db.getConversation(user.id, oldest.id) : null;
+    task = { kind: 'checkin', prompt: checkinTask(first), first };
+  }
+  const written = await writeSummary(messages, known, task);
+  const { summary, evidence } = cleanSummary(written.value, messages, known, retryOf);
+  if (mission) {
+    const { reached, why } = written.value?.mission || {};
+    summary.mission = { reached: reached === true, why: line(why, 300), phrases: phrasesUsed(mission, messages) };
+  }
+  if (longEnough) summary.checkin = cleanCheckin(written.value?.checkin, messages, task.first);
+  await db.saveSummary(user.id, id, summary, evidence);
+  await db.addAlert(user.id, summaryAlert(conversation, summary, seen));
+  await countUsage(user, { input: written.input, output: written.output });
+  return summary;
+}
+
+// ---------- sessions closed without ending them ----------
+// Closing the app skips the summary page, which is what asks for the summary, so
+// the mistakes of that session would never come back. The app looks for such
+// sessions by itself and writes theirs; the person finds an alert.
+const CATCH_UP_MS = Number(process.env.CATCH_UP_SECONDS || 60) * 1000;
+
+async function catchUp() {
+  try {
+    for (let left; (left = await db.claimUnsummarised());) {
+      const [user, conversation] = await Promise.all([db.userById(left.userId), db.getConversation(left.userId, left.id)]);
+      if (user && conversation) await summarise(user, conversation, false);
+    }
+  } catch (err) {
+    // Often the model's own limit, so leave the rest for the next round.
+    console.error('Summary of a closed session failed:', err?.message || err);
+  }
+  setTimeout(catchUp, CATCH_UP_MS).unref();
+}
+
+// ---------- progress and groups ----------
+const DAY_MS = 86400000;
+const MAX_GROUPS = 50;
+const dayString = (ms) => new Date(ms).toISOString().slice(0, 10);
+const daysAgo = (n) => dayString(Date.now() - n * DAY_MS);
+
+// { [mission]: 'reached' | 'tried' }
+function missionStates(results) {
+  const states = {};
+  for (const r of results) if (states[r.mission] !== 'reached') states[r.mission] = r.reached ? 'reached' : 'tried';
+  return states;
+}
+const doneSince = (results, mission, at) => results.some((r) => r.mission === mission && r.reached && r.at >= at);
+
+function checkinState(checkins) {
+  const last = checkins.at(-1)?.startedAt ?? null;
+  const nextAt = last && last + CHECKIN_EVERY_DAYS * DAY_MS;
+  return { done: checkins.length, lastAt: last, nextAt, due: !last || nextAt <= Date.now() };
+}
+
+const showMistake = (m) => ({
+  said: m.said, better: m.better, why: m.why, now: m.now, topic: m.topic || 'other',
+  state: m.learned ? 'learned' : m.timesRight ? 'nearly' : 'open', timesWrong: m.timesWrong,
+});
+
+async function groupFromLink(code) {
+  const group = typeof code === 'string' && code ? await db.groupByCode(plain(code)) : null;
+  if (!group) throw new HttpError(404, 'That group link does not work any more. Ask your teacher for a new one.');
+  return group;
+}
+
+async function teachersGroup(req, id) {
+  const user = await requireTeacher(req);
+  const group = await db.groupFor(user.id, id);
+  if (!group) throw new HttpError(404, 'Group not found.');
+  return { user, group };
+}
+
+// What a teacher may know about each person in a group: only what happened since they joined it.
+async function groupReport(groupId) {
+  const people = await db.membersOf(groupId);
+  if (!people.length) return [];
+  const ids = people.map((p) => p.id);
+  const since = dayString(Math.min(...people.map((p) => p.joinedAt)));
+  const [evidence, results, days] = await Promise.all([db.mistakeEvidenceOf(ids), db.missionResults(ids), db.practiceDays(ids, since)]);
+  return people.map((p) => {
+    const theirs = (rows) => rows.filter((r) => r.userId === p.id);
+    return {
+      ...p,
+      mistakes: readMistakes(theirs(evidence).filter((r) => r.at >= p.joinedAt)),
+      results: theirs(results).filter((r) => r.at >= p.joinedAt),
+      days: theirs(days).map((d) => d.day).filter((d) => d >= dayString(p.joinedAt)),
+    };
+  });
 }
 
 // ---------- routes ----------
@@ -422,6 +694,25 @@ const routes = {
     await sendFile(res, 'alerts.html', 'text/html');
   },
 
+  'GET /progress': async (req, res) => {
+    if (!(await currentUser(req))) return redirect(res, '/login');
+    await sendFile(res, 'progress.html', 'text/html');
+  },
+
+  'GET /teacher': async (req, res) => {
+    const user = await currentUser(req);
+    if (!user) return redirect(res, '/login');
+    if (!user.teacher && !user.admin) return redirect(res, '/');
+    await sendFile(res, 'teacher.html', 'text/html');
+  },
+
+  // Where a group's link leads. Someone signed out signs in first and comes back.
+  'GET /join': async (req, res) => {
+    const code = new URL(req.url, 'http://localhost').searchParams.get('code') || '';
+    if (!(await currentUser(req))) return redirect(res, `/login?join=${encodeURIComponent(plain(code))}`);
+    await sendFile(res, 'join.html', 'text/html');
+  },
+
   // What makes the app installable on a phone. Public: the browser asks for
   // these before anyone has signed in.
   'GET /manifest.webmanifest': (req, res) => sendFile(res, 'manifest.webmanifest', 'application/manifest+json'),
@@ -433,6 +724,9 @@ const routes = {
   'GET /icons/apple-touch-icon.png': (req, res) => sendIcon(res, 'apple-touch-icon.png'),
 
   'GET /style.css': (req, res) => sendFile(res, 'style.css', 'text/css'),
+  'GET /theme.js': (req, res) => sendFile(res, 'theme.js', 'text/javascript'),
+  'GET /page.js': (req, res) => sendFile(res, 'page.js', 'text/javascript'),
+  'GET /missions.js': (req, res) => sendFile(res, 'missions.js', 'text/javascript'),
   'GET /fonts/Figtree-Variable.woff2': (req, res) => sendFont(res, 'Figtree-Variable.woff2'),
   'GET /fonts/Gabarito-Variable.woff2': (req, res) => sendFont(res, 'Gabarito-Variable.woff2'),
 
@@ -494,7 +788,7 @@ const routes = {
   'GET /api/me': async (req, res) => {
     const user = await requireUser(req);
     sendJson(res, 200, {
-      id: user.id, email: user.email, admin: user.admin, usage: await usageSummary(user),
+      id: user.id, email: user.email, admin: user.admin, teacher: user.teacher || user.admin, usage: await usageSummary(user),
       unreadAlerts: await db.unreadAlerts(user.id),
     });
   },
@@ -505,9 +799,12 @@ const routes = {
     if (use.input + use.output >= limitFor(user) || use.connections >= DAILY_CONNECTION_LIMIT) {
       throw new HttpError(429, LIMIT_MESSAGE);
     }
+    // What the tutor should bring back: the page puts it in the tutor's instructions.
+    const due = dueMistakes(readMistakes(await db.mistakeEvidence(user.id)))
+      .map(({ said, better, why }) => ({ said, better, why }));
     const token = await createLiveToken();
     await db.addUsage(user.id, { connections: 1 });
-    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION });
+    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, due });
   },
 
   'POST /api/usage': async (req, res) => {
@@ -524,8 +821,11 @@ const routes = {
     const messages = cleanMessages(body.messages);
     if (!messages.length) throw new HttpError(400, 'Nothing to save.');
 
+    const mode = shortText(body.mode);
+    const mission = mode === 'mission' ? missionById(body.mission)?.id ?? null : null;
     const savedId = await db.saveConversation(user.id, id, {
-      mode: shortText(body.mode), accent: shortText(body.accent), messages, preview: previewOf(messages),
+      mode, accent: shortText(body.accent), mission, messages,
+      retryOf: mission && db.isConversationId(body.retryOf) ? body.retryOf : null, preview: previewOf(messages),
       rev: Number.isFinite(body.rev) ? body.rev : null,
       tokens: { input: tokenCount(body.tokens?.input), output: tokenCount(body.tokens?.output) },
     });
@@ -556,20 +856,146 @@ const routes = {
     const { messages, summary } = conversation;
     if (summary && summary.messageCount === messages.length) return sendJson(res, 200, { summary });
     if (!messages.some((m) => m.role === 'me')) {
-      return sendJson(res, 200, { summary: cleanSummary(null, messages.length) }); // the learner never spoke
+      return sendJson(res, 200, { summary: cleanSummary(null, messages).summary }); // the learner never spoke
     }
-    let written;
     try {
-      written = await writeSummary(messages);
+      sendJson(res, 200, { summary: await summarise(user, conversation, true) });
     } catch (err) {
       console.error('Summary failed:', err?.message || err);
       throw new HttpError(502, 'The summary could not be written just now. Try again in a moment.');
     }
-    const fresh = cleanSummary(written.value, messages.length);
-    await db.saveSummary(user.id, id, fresh);
-    await db.addAlert(user.id, summaryAlert(conversation, fresh));
-    await countUsage(user, { input: written.input, output: written.output });
-    sendJson(res, 200, { summary: fresh });
+  },
+
+  // What to offer on Home: missions a teacher asked for, a check-in when it is time.
+  'GET /api/plan': async (req, res) => {
+    const user = await requireUser(req);
+    const [assigned, results, checkins, evidence] = await Promise.all([
+      db.assignedToPerson(user.id), db.missionResults([user.id]), db.listCheckins(user.id), db.mistakeEvidence(user.id),
+    ]);
+    sendJson(res, 200, {
+      missions: missionStates(results),
+      assigned: assigned.filter((a) => missionById(a.mission) && !doneSince(results, a.mission, a.at))
+        .map((a) => ({ mission: a.mission, group: a.group })),
+      checkin: checkinState(checkins),
+      learned: readMistakes(evidence).filter((m) => m.learned).length,
+    });
+  },
+
+  'GET /api/progress': async (req, res) => {
+    const user = await requireUser(req);
+    const [results, checkins, evidence, days] = await Promise.all([
+      db.missionResults([user.id]), db.listCheckins(user.id), db.mistakeEvidence(user.id),
+      db.practiceDays([user.id], daysAgo(27)),
+    ]);
+    sendJson(res, 200, {
+      mistakes: readMistakes(evidence).sort((a, b) => b.lastAt - a.lastAt).map(showMistake),
+      missions: missionStates(results),
+      checkins, checkin: checkinState(checkins),
+      days: days.map((d) => d.day),
+    });
+  },
+
+  // ---------- groups, for the person in one ----------
+  'GET /api/groups': async (req, res) => {
+    const user = await requireUser(req);
+    sendJson(res, 200, { groups: await db.groupsJoined(user.id) });
+  },
+
+  'GET /api/join': async (req, res) => {
+    const user = await requireUser(req);
+    const group = await groupFromLink(new URL(req.url, 'http://localhost').searchParams.get('code'));
+    const joined = (await db.groupsJoined(user.id)).some((g) => g.id === group.id);
+    sendJson(res, 200, { name: group.name, teacher: group.teacher, joined, own: group.teacherId === user.id });
+  },
+
+  'POST /api/join': async (req, res) => {
+    const user = await requireUser(req);
+    const group = await groupFromLink((await readJson(req)).code);
+    if (group.teacherId === user.id) throw new HttpError(400, 'This is your own group.');
+    await db.joinGroup(group.id, user.id);
+    sendJson(res, 200, { ok: true });
+  },
+
+  'POST /api/leave': async (req, res) => {
+    const user = await requireUser(req);
+    await db.leaveGroup((await readJson(req)).id, user.id);
+    sendJson(res, 200, { ok: true });
+  },
+
+  // ---------- groups, for their teacher ----------
+  // A teacher sees days practised, missions and mistakes, from the day each person
+  // joined. Never a conversation, or what a check-in shows. join.html tells people exactly
+  // this before they join: change both together.
+  'GET /api/teacher': async (req, res) => {
+    const user = await requireTeacher(req);
+    sendJson(res, 200, { groups: await db.groupsOf(user.id) });
+  },
+
+  'POST /api/teacher/group': async (req, res) => {
+    const user = await requireTeacher(req);
+    const name = line((await readJson(req)).name, 60);
+    if (!name) throw new HttpError(400, 'Give the group a name.');
+    if ((await db.groupsOf(user.id)).length >= MAX_GROUPS) throw new HttpError(400, `You can have at most ${MAX_GROUPS} groups.`);
+    sendJson(res, 200, { id: (await db.createGroup(user.id, name)).id });
+  },
+
+  'POST /api/teacher/group/delete': async (req, res) => {
+    const { group } = await teachersGroup(req, (await readJson(req)).id);
+    await db.deleteGroup(group.id);
+    sendJson(res, 200, { ok: true });
+  },
+
+  'GET /api/teacher/group': async (req, res) => {
+    const { group } = await teachersGroup(req, new URL(req.url, 'http://localhost').searchParams.get('id'));
+    const [people, assigned] = await Promise.all([groupReport(group.id), db.assignedTo(group.id)]);
+    sendJson(res, 200, {
+      name: group.name, code: group.code,
+      assigned: assigned.map((a) => ({
+        mission: a.mission, done: people.filter((p) => doneSince(p.results, a.mission, a.at)).length,
+      })),
+      topics: groupTopics(people.map((p) => p.mistakes)),
+      people: people.map((p) => ({
+        id: p.id, email: p.email, days: p.days.filter((d) => d >= daysAgo(13)).length, lastDay: p.days.at(-1) || null,
+        done: assigned.filter((a) => doneSince(p.results, a.mission, a.at)).length,
+        open: p.mistakes.filter((m) => !m.learned).length, learned: p.mistakes.filter((m) => m.learned).length,
+      })),
+    });
+  },
+
+  'GET /api/teacher/person': async (req, res) => {
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const { group } = await teachersGroup(req, query.get('group'));
+    const person = (await groupReport(group.id)).find((p) => p.id === query.get('id'));
+    if (!person) throw new HttpError(404, 'That person is not in this group.');
+    sendJson(res, 200, {
+      group: group.name, email: person.email, joinedAt: person.joinedAt, days: person.days,
+      missions: missionStates(person.results),
+      mistakes: person.mistakes.sort((a, b) => b.lastAt - a.lastAt).map(showMistake),
+    });
+  },
+
+  'POST /api/teacher/remove': async (req, res) => {
+    const body = await readJson(req);
+    const { group } = await teachersGroup(req, body.group);
+    await db.leaveGroup(group.id, body.id);
+    sendJson(res, 200, { ok: true });
+  },
+
+  'POST /api/teacher/assign': async (req, res) => {
+    const body = await readJson(req);
+    const { group } = await teachersGroup(req, body.group);
+    const mission = missionById(body.mission);
+    if (!mission) throw new HttpError(404, 'Mission not found.');
+    if (!body.on) await db.unassignMission(group.id, mission.id);
+    else if (await db.assignMission(group.id, mission.id)) {
+      for (const person of await db.membersOf(group.id)) {
+        await db.addAlert(person.id, {
+          key: `assigned:${group.id}:${mission.id}`, title: 'Your teacher gave you a mission',
+          body: `${mission.title}. ${mission.goal}`, link: `/?mission=${mission.id}`, action: 'Open it',
+        });
+      }
+    }
+    sendJson(res, 200, { ok: true });
   },
 
   'POST /api/conversations/delete': async (req, res) => {
@@ -598,7 +1024,7 @@ const routes = {
     sendJson(res, 200, {
       defaultLimit: DAILY_TOKEN_LIMIT,
       users: users.map((u) => ({
-        id: u.id, email: u.email, admin: u.admin, disabled: u.disabled,
+        id: u.id, email: u.email, admin: u.admin, teacher: u.teacher, disabled: u.disabled,
         dailyLimit: u.dailyLimit, usedToday: u.usedToday, createdAt: u.createdAt,
       })),
       invites,
@@ -624,6 +1050,7 @@ const routes = {
     if (!target) throw new HttpError(404, 'User not found.');
 
     const changes = {};
+    if ('teacher' in body) changes.teacher = Boolean(body.teacher);
     if ('disabled' in body) {
       if (target.id === admin.id) throw new HttpError(400, 'You cannot disable your own account.');
       changes.disabled = Boolean(body.disabled);
@@ -662,6 +1089,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  catchUp();
   console.log(`English tutor ready: http://localhost:${PORT}`);
   if (!ADMIN_CODE) {
     console.warn('APP_PASSWORD is not set: only a direct local request can create the first (admin) account.');

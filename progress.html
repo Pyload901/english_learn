@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Your progress</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="English Tutor">
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
+</head>
+<body>
+<main class="page narrow">
+  <div class="topbar">
+    <h1>Your progress</h1>
+    <a class="btn small" href="/">Back to practice</a>
+  </div>
+  <div class="error" id="error" role="alert"></div>
+  <div id="view"><p class="muted">Loading…</p></div>
+</main>
+
+<script src="/page.js"></script>
+<script type="module">
+import { MISSIONS } from '/missions.js';
+
+// The last four weeks, a dot for each day; filled when the person practised.
+// Days are counted in UTC, like the daily limit.
+function calendar(days) {
+  const practised = new Set(days);
+  const dots = [...Array(28).keys()].map((i) => new Date(Date.now() - (27 - i) * 86400000).toISOString().slice(0, 10))
+    .map((d) => el('span', { className: practised.has(d) ? 'on' : '', title: plainDay(d) }));
+  const box = el('div', { className: 'days' }, ...dots);
+  box.setAttribute('role', 'img');
+  box.setAttribute('aria-label', `Practised on ${many(days.length, 'day')} of the last 28`);
+  return box;
+}
+
+async function checkins(p) {
+  const { done, due, nextAt } = p.checkin;
+  const start = (text) => el('p', {}, el('a', { className: due ? 'btn primary' : 'btn', href: '/?checkin', textContent: text }));
+  if (!done) {
+    return [muted('Answer three questions in about four minutes, without help. Later check-ins are compared with this one, so you can see what has changed.'),
+      start('Do your first check-in')];
+  }
+  const last = p.checkins.at(-1);
+  const { summary } = await api(`/api/conversation?id=${encodeURIComponent(last.id)}`);
+  return [
+    ...checkinParts(summary.checkin),
+    muted(due ? 'It is time for the next one.' : `The next one is on ${day(nextAt)}.`),
+    el('div', { className: 'actions' },
+      ...(due ? [el('a', { className: 'btn primary', href: '/?checkin', textContent: 'Do a check-in' })] : []),
+      ...p.checkins.toReversed().slice(0, 6).map((c) => el('a', { className: 'btn', href: `/history?id=${encodeURIComponent(c.id)}`, textContent: day(c.startedAt) }))),
+  ];
+}
+
+open(async () => {
+  const p = await api('/api/progress');
+  const past = p.mistakes.filter((m) => m.state !== 'open' && m.now);
+  const now = p.mistakes.filter((m) => !past.includes(m) && m.state !== 'learned');
+  const reached = MISSIONS.filter((m) => p.missions[m.id] === 'reached').length;
+  show(
+    title('Last four weeks'),
+    calendar(p.days),
+    muted(`${many(p.days.length, 'day')} of practice. ${reached} of ${MISSIONS.length} missions reached.`),
+    title('What you used to say'),
+    ...(past.length ? past.slice(0, 10).map((m) => mistakeCard(m, true))
+      : [muted('When you get an old mistake right in a later session, it moves here, next to how you say it now.')]),
+    title('Check-ins'),
+    ...(await checkins(p)),
+    title('Still coming back'),
+    ...(now.length ? now.slice(0, 6).map((m) => mistakeCard(m))
+      : [muted('Nothing at the moment. What you need to fix in a session appears here, and the tutor brings it back.')]),
+  );
+});
+</script>
+</body>
+</html>

@@ -7,19 +7,22 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="English Tutor">
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
 <style>
-  /* Three screens in one page, one at a time: choose what to practise, allow the
-     microphone (first time only), and the conversation itself. */
+  /* The screens of this page, one at a time: choose what to practise, choose a mission,
+     read what a mission or a check-in is about, allow the microphone (first time only),
+     and the conversation itself. The script picks the first one. */
   body { height: 100dvh; }
   .view { display: none; flex-direction: column; height: 100%; width: 100%; max-width: 640px; margin: 0 auto; }
-  body[data-view="home"] #home, body[data-view="primer"] #primer, body[data-view="session"] #session { display: flex; }
+  body[data-view="home"] #home, body[data-view="missions"] #missions, body[data-view="brief"] #brief, body[data-view="primer"] #primer, body[data-view="session"] #session { display: flex; }
 
   /* ---------- home ---------- */
-  #home { padding: var(--space-4); gap: var(--space-4); overflow-y: auto; }
+  #home, #missions, #brief { padding: var(--space-4); gap: var(--space-4); overflow-y: auto; }
+  #home > *, #missions > *, #brief > * { flex: none; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
   .top h1 { margin: 0; white-space: nowrap; }
   .top nav { display: flex; align-items: center; gap: var(--space-1); }
@@ -40,6 +43,24 @@
   .setup { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
   .notice { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--surface-container); font-size: 14px; line-height: 20px; }
   .notice.err { color: var(--danger); }
+
+  .offer { display: grid; gap: var(--space-2); padding: var(--space-4); border-radius: var(--radius-md); background: var(--primary-container); color: var(--on-primary-container); }
+  .offer b { font: 600 18px/24px var(--font-display); }
+  .offer p { margin: 0; font-size: 14px; line-height: 20px; }
+  .offer div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .offer #offer-skip { background: transparent; color: inherit; }
+  a.mode { color: inherit; text-decoration: none; }
+  .mode.wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: var(--space-3); }
+
+  /* ---------- missions ---------- */
+  #missions h2 { font-size: 18px; line-height: 24px; margin: var(--space-4) 0 var(--space-2); }
+  .state { font: 600 13px/18px var(--font-sans); color: var(--primary); white-space: nowrap; align-self: center; }
+  #brief p { margin: 0; }
+  #brief h2 { font: 600 28px/34px var(--font-display); letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+  #brief h3 { font: 600 14px/20px var(--font-sans); color: var(--ink-muted); margin: var(--space-2) 0 calc(var(--space-2) * -1); }
+  #brief .bar { margin-top: auto; }
+  #brief-body { display: grid; gap: var(--space-4); }
+  #brief-body .fix + .fix { margin-top: calc(var(--space-2) * -1); }
 
   /* ---------- microphone, first time ---------- */
   #primer { padding: var(--space-4); }
@@ -78,6 +99,11 @@
   #status { font: 600 14px/20px var(--font-sans); color: var(--ink-muted); min-height: 20px; max-width: 46ch; text-wrap: balance; }
   #status.err { color: var(--danger); }
   body[data-phase="paused"] #status:not(.err) { color: var(--ink); }
+  /* what the scene is about, in sight while it runs */
+  #task { flex: none; margin: 0 var(--space-4) var(--space-2); display: grid; gap: var(--space-2); }
+  #task .goal-text { font-size: 16px; line-height: 22px; }
+  #task .phrases li { padding: 4px 12px; font-size: 13px; line-height: 18px; }
+  #task small { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
   #save-note { font-size: 12px; line-height: 16px; color: var(--danger); }
 
   main { flex: 1; min-height: 0; overflow-y: auto; }
@@ -89,7 +115,7 @@
   .bar button { min-height: 56px; padding: 0 20px; white-space: nowrap; }
   .bar button.primary { flex: 1; font-size: 16px; }
   /* While it runs, ending is up in the corner, out of the thumb's way. Paused, it sits next to Resume. */
-  body[data-phase="paused"] #end, body[data-phase="paused"] #feedback, body:not([data-phase="paused"]) #end-paused { display: none; }
+  body[data-mode="checkin"] #feedback, body[data-phase="paused"] #end, body[data-phase="paused"] #feedback, body:not([data-phase="paused"]) #end-paused { display: none; }
   body[data-phase="paused"] .i-pause, body:not([data-phase="paused"]) .i-play { display: none; }
 
   @media (min-width: 600px) { .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -99,14 +125,14 @@
   }
   /* A phone on its side: the conversation needs the height more than the orb does. */
   @media (max-height: 480px) {
-    #orb { display: none; }
+    #orb, #task .phrases { display: none; }
     .stage { padding-top: var(--space-2); padding-bottom: var(--space-2); }
     .bar { padding: var(--space-2); }
     .bar button { min-height: 44px; }
   }
 </style>
 </head>
-<body data-view="home" data-phase="idle" data-voice="idle">
+<body data-view="" data-phase="idle" data-voice="idle">
 
 <section class="view" id="home">
   <div class="top">
@@ -123,8 +149,14 @@
     <div class="meter" id="goal-bar" role="progressbar" aria-labelledby="goal-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
   </div>
   <p class="notice" id="home-note" role="alert" hidden></p>
+  <div class="offer" id="offer" hidden>
+    <b id="offer-title"></b>
+    <p id="offer-text"></p>
+    <div><a class="btn primary small" id="offer-open"></a><button class="small" id="offer-skip" type="button">Not now</button></div>
+  </div>
   <h2 class="ask">What do you want to practise today?</h2>
   <div class="modes" id="modes">
+    <a class="mode wide" href="/?missions"><span class="shape" aria-hidden="true"><span style="width: 36px; height: 36px; border-radius: 999px; border: 9px solid var(--primary); background: var(--coral)"></span></span><span><b>Missions</b><small>A scene with a goal, then a second try.</small></span></a>
     <button class="mode" type="button" data-mode="chat"><span class="shape" aria-hidden="true"><span style="width: 32px; height: 32px; border-radius: 999px; background: var(--primary)"></span></span><span><b>Free conversation</b><small>Talk about anything. Light corrections.</small></span></button>
     <button class="mode" type="button" data-mode="strict"><span class="shape" aria-hidden="true"><span style="width: 40px; height: 20px; border-radius: 999px; background: var(--sun)"></span></span><span><b>Strict corrections</b><small>Every mistake caught, then repeated.</small></span></button>
     <button class="mode" type="button" data-mode="pron"><span class="shape" aria-hidden="true"><span style="width: 36px; height: 18px; border-radius: 36px 36px 0 0; background: var(--coral)"></span></span><span><b>Pronunciation</b><small>Sounds, stress and rhythm.</small></span></button>
@@ -135,6 +167,19 @@
     <span id="setup-text"></span>
     <a class="btn small" href="/account">Change</a>
   </div>
+  <div class="rows"><a class="row" href="/progress"><span>Your progress</span><span class="value" id="learned"></span></a></div>
+</section>
+
+<section class="view" id="missions">
+  <div class="top"><h1>Missions</h1><a class="btn small" href="/">Back</a></div>
+  <p class="muted" style="margin: 0">Each one is a scene with something to get done. The tutor plays the other person and corrects nothing until the end. Then you read what to fix and play it again with a twist.</p>
+  <div id="mission-list"></div>
+</section>
+
+<section class="view" id="brief">
+  <div class="top"><h1 id="brief-kind"></h1><a class="btn small" id="brief-back" href="/">Back</a></div>
+  <div id="brief-body"></div>
+  <div class="bar"><button class="primary" id="brief-start" type="button">Start</button></div>
 </section>
 
 <section class="view" id="primer">
@@ -160,6 +205,7 @@
     <div id="status" role="status"></div>
     <div id="save-note" role="status" hidden>Not saved yet. Still trying…</div>
   </div>
+  <div id="task" hidden></div>
   <main id="scroll">
     <div class="log" id="log"><div class="empty">Your conversation will appear here.</div></div>
   </main>
@@ -172,7 +218,9 @@
   </footer>
 </section>
 
-<script>
+<script type="module">
+import { MISSIONS, missionById, missionPrompt, checkinPrompt, checkinQuestions, phrasesUsed } from '/missions.js';
+
 const BASE_PROMPT = `You are a warm, sharp English speaking coach in a live voice conversation.
 
 The learner is a native Spanish speaker with intermediate-to-upper-intermediate English. Their goal is to reach C1 and sound close to native. Everything you do should move them toward that: more accurate, more natural, more fluent.
@@ -183,10 +231,12 @@ How to run the conversation:
 - Let them finish. Pauses and hesitation are part of speaking practice, so do not jump in or finish their sentences.
 
 How to correct:
-- After the learner speaks, if there was a mistake worth fixing (grammar, wrong word, unnatural phrasing, or a mispronounced word), say so briefly: what they said, the correct version, and when useful the way a native speaker would naturally put it. Then continue the conversation.
-- Fix at most one or two things per turn, choosing what matters most for sounding natural. Correcting everything kills fluency and confidence.
+- When the learner makes a mistake they could fix themselves (grammar, a preposition, a false friend, a word they know), let them try before you give the answer. Point at the problem without saying the correct version: say their sentence back and stop just before the mistake, ask how else they could say it, or give a small hint such as "think about the preposition". End your turn there: no new question and no other comment, or they will skip the correction. Then wait.
+- If they fix it, confirm it in a few words and go on. If they do not get it on that one try, or they ask you, give the correct version, and when useful the way a native speaker would naturally put it, then go on. Never make them guess twice about the same thing.
+- Do not make them guess what they could not know: a word or idiom that is new to them, or a sentence that is correct but not how a native speaker would say it. Say what they said and the better version, briefly. For pronunciation, model the sound.
+- Fix at most one or two things per turn, choosing what matters most for sounding natural, and make them try only one of them. Correcting everything kills fluency and confidence. If they are in the middle of a story, let them finish it first.
 - You hear their voice directly, so listen for pronunciation: word stress, vowel length, final consonants, "th", "v" versus "b", and adding an "e" before words starting with "s". Model the right sound and ask them to repeat only when it would be misunderstood or clearly marks them as non-native.
-- If they repeat a mistake you already corrected, point out that it came back.
+- If they repeat a mistake you already corrected, tell them it came back and let them fix it.
 - When they say something well, especially something advanced, tell them specifically what was good.
 
 What to listen for beyond outright mistakes, because this is what separates upper-intermediate from C1:
@@ -206,7 +256,7 @@ This is spoken audio, so talk naturally with no lists, headings, or symbols.`;
 
 const MODES = {
   chat: 'Session focus: relaxed free conversation about whatever interests the learner. Start by greeting them and asking what they would like to talk about today.',
-  strict: 'Session focus: accuracy. The learner wants every meaningful mistake caught, so you may correct up to three things per turn, and ask them to repeat the corrected sentence before you move on. Start by greeting them and asking a first open question.',
+  strict: 'Session focus: accuracy. The learner wants every meaningful mistake caught, so you may correct up to three things per turn. Take them one at a time: let them try to fix each one, then have them say the whole corrected sentence before you move on. Start by greeting them and asking a first open question.',
   pron: 'Session focus: pronunciation and rhythm. Give short sentences and tongue-twister style phrases to repeat, targeting sounds Spanish speakers find hard, plus word stress, linking, and intonation. Describe precisely what to change and have them try again. Start by greeting them and giving the first sentence to repeat.',
   work: 'Session focus: professional English for meetings, presenting ideas, disagreeing politely, and small talk with colleagues. Role-play realistic work situations and teach the phrases natives actually use. Start by greeting them and asking what they do for work.',
   interview: 'Session focus: job interview practice in English. Play the interviewer, ask one question at a time, and after each answer give brief feedback on language and on how to make the answer stronger. Start by greeting them and asking which role they are interviewing for.',
@@ -215,12 +265,15 @@ const MODES = {
 const $ = (id) => document.getElementById(id);
 const MODE_NAMES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
 };
 const ACCENTS = { 'en-US': 'American', 'en-GB': 'British' };
 // Accent and microphone are chosen on the account page and kept in this browser.
 const accentValue = () => (Object.hasOwn(ACCENTS, localStorage.getItem('accent')) ? localStorage.getItem('accent') : 'en-US');
 let chosenMode = 'chat';
+// With a mission: { mission, retryOf, fixes }, where the last two are only for its
+// second try. With a check-in: { questions }.
+let task = null;
 const modeValue = () => chosenMode;
 const setLabel = (button, text) => { button.querySelector('.lbl').textContent = text; };
 const pauseBtn = $('pause'), feedbackBtn = $('feedback');
@@ -228,6 +281,12 @@ const statusEl = $('status'), logEl = $('log'), scrollEl = $('scroll');
 
 function setView(name) {
   document.body.dataset.view = name;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
 }
 
 const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
@@ -265,7 +324,7 @@ let convo = newConversation();
 
 function newConversation() {
   return {
-    id: newId(), mode: modeValue(), accent: accentValue(), messages: [], tokens: usage,
+    id: newId(), mode: modeValue(), accent: accentValue(), task, messages: [], tokens: usage,
     shown: false, dirty: false, saving: null, fails: 0, retry: 0,
   };
 }
@@ -296,6 +355,7 @@ function appendText(role, text) {
   bubble.el.textContent += text;
   bubble.msg.text += text;
   scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (role === 'me') showPhrases();
   touch();
 }
 
@@ -329,7 +389,10 @@ function save(c = convo, leaving = false) {
   c.dirty = false;
   // rev lets the server ignore an older save that arrives after a newer one.
   c.rev = (c.rev || 0) + 1;
-  const body = JSON.stringify({ id: c.id, rev: c.rev, mode: c.mode, accent: c.accent, messages, tokens: c.tokens });
+  const body = JSON.stringify({ 
+    id: c.id, rev: c.rev, mode: c.mode, accent: c.accent, messages, tokens: c.tokens,
+    mission: c.task?.mission?.id, retryOf: c.task?.retryOf,
+  });
   const job = c.saving = (async () => {
     let saved = false;
     try {
@@ -383,6 +446,27 @@ function recap() {
   if (!lines.length) return '';
   return '\n\nConversation so far (you were paused or disconnected; continue naturally from here, '
     + `do not restart or re-greet):\n${lines.join('\n').slice(-6000)}`;
+}
+
+// Mistakes from earlier sessions that are due today (the server chooses them).
+// Pronunciation is left out: there the learner repeats sentences the tutor gives.
+function comeback() {
+  if (!convo.due?.length || convo.mode === 'pron') return '';
+  const lines = convo.due.map((m) => `- They said "${m.said}". Better: "${m.better}".${m.why ? ` ${m.why}` : ''}`);
+  return `\n\nMistakes from the learner's earlier sessions that should come back in this one:\n${lines.join('\n')}
+
+How to bring them back:
+- Once the conversation is going, ask questions whose answer needs the same rule or word, one mistake at a time, spread over the session. Stay on the session focus and the learner's topic.
+- Do not say you are testing them. Until they have tried, never use the correct wording yourself, not even inside a question: for "married to", ask "Who is her husband?", not "Who is she married to?". The point is to see if they get it right on their own.
+- If they get it right, tell them in a few words that they used to get this wrong. If they make the mistake again, tell them it came back and let them fix it.`;
+}
+
+// What the tutor is told. In a mission it plays a part and corrects nothing, and a
+// check-in is done without help, so neither gets the coaching rules or old mistakes.
+function instructions() {
+  if (convo.task?.mission) return missionPrompt(convo.task.mission, Boolean(convo.task.retryOf));
+  if (convo.task?.questions) return checkinPrompt(convo.task.questions);
+  return `${BASE_PROMPT}\n\n${MODES[convo.mode]}${comeback()}`;
 }
 
 // ---------- audio out (24 kHz PCM16 from the model) ----------
@@ -701,6 +785,7 @@ async function connect(how = resumeHandle ? 'resume' : 'recap') {
   render();
   const info = await getToken();
   if (!info || g !== gen) return;
+  convo.due ??= info.due; // the same ones for the whole session, however often it reconnects
 
   const soFar = how === 'recap' ? recap() : '';
   const greet = how === 'fresh' || (how === 'recap' && !soFar);
@@ -720,7 +805,7 @@ async function connect(how = resumeHandle ? 'resume' : 'recap') {
           responseModalities: ['AUDIO'],
           speechConfig: { languageCode: convo.accent },
         },
-        systemInstruction: { parts: [{ text: `${BASE_PROMPT}\n\n${MODES[modeValue()]}${soFar}` }] },
+        systemInstruction: { parts: [{ text: instructions() + soFar }] },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         // No cap of our own: history is only trimmed when the model's context
@@ -864,7 +949,10 @@ function start() {
   resumeHandle = null;
   talkedMs = liveSince = 0;
   clearLog();
-  $('s-mode').textContent = MODE_NAMES[chosenMode];
+  $('s-mode').textContent = task?.mission?.title || MODE_NAMES[chosenMode];
+  document.body.dataset.mode = chosenMode;
+  setLabel(feedbackBtn, task?.mission ? 'Give me a hint' : 'Get feedback');
+  showTask();
   $('home-note').hidden = true;
   setView('session');
   goLive('fresh', 'Starting…', false);
@@ -872,8 +960,9 @@ function start() {
 
 // Tapping a practice starts it. The first time, a screen explains the
 // microphone before the browser asks for it.
-async function choose(mode) {
+async function choose(mode, about = null) {
   chosenMode = mode;
+  task = about;
   let allowed = localStorage.getItem('micAllowed') === '1';
   try {
     const state = (await navigator.permissions.query({ name: 'microphone' })).state;
@@ -885,12 +974,145 @@ async function choose(mode) {
   else setView('primer');
 }
 
-for (const button of document.querySelectorAll('#modes .mode')) button.onclick = () => choose(button.dataset.mode);
+for (const button of document.querySelectorAll('#modes [data-mode]')) button.onclick = () => choose(button.dataset.mode);
 $('primer-allow').onclick = () => start();
-$('primer-skip').onclick = () => setView('home');
+$('primer-skip').onclick = () => setView(task ? 'brief' : 'home');
+
+// ---------- missions and check-ins ----------
+const phraseList = (mission, used = []) => el('ul', { className: 'phrases' },
+  ...mission.phrases.map((p) => el('li', { className: used.includes(p) ? 'used' : '', textContent: `${p}…` })));
+const fixCard = (f) => el('div', { className: 'fix' }, el('s', { textContent: f.said }), el('b', { textContent: f.better }));
+
+// Above the conversation: the goal, the phrases (ticked as they are said) and, the
+// second time, what to watch for.
+function showTask() {
+  const { mission, questions, fixes } = task || {};
+  $('task').hidden = !task;
+  if (mission) {
+    $('task').replaceChildren(
+      el('p', { className: 'goal-text', textContent: mission.goal }), phraseList(mission),
+      ...(fixes?.length ? [el('small', { textContent: `Watch for: ${fixes.map((f) => f.better).join(' · ')}` })] : []));
+  } else if (questions) {
+    $('task').replaceChildren(el('small', { textContent: 'Three questions, no corrections. Say as much as you can.' }));
+  }
+}
+
+function showPhrases() {
+  const mission = convo.task?.mission;
+  if (mission) $('task').querySelector('.phrases')?.replaceWith(phraseList(mission, phrasesUsed(mission, convo.messages)));
+}
+
+async function getJson(path) {
+  let res;
+  try { res = await fetch(path, { headers: asAccount() }); } catch { return null; }
+  if (res.status === 401) location.href = '/login';
+  return res.ok ? res.json().catch(() => null) : null;
+}
+
+const HIDE_OFFER_MS = 3 * 86400000;
+
+// One suggestion at most: a mission from the teacher first, then the check-in.
+async function loadPlan() {
+  const plan = await getJson('/api/plan');
+  if (!plan) return;
+  $('learned').textContent = plan.learned ? `${plan.learned} ${plan.learned === 1 ? 'mistake' : 'mistakes'} learned` : '';
+  const assigned = plan.assigned[0];
+  const mission = assigned && missionById(assigned.mission);
+  let offer = null;
+  if (mission) {
+    offer = { title: mission.title, text: `A mission from ${assigned.group}. ${mission.goal}`, link: `/?mission=${mission.id}`, action: 'Open it' };
+  } else if (plan.checkin.due) {
+    offer = {
+      title: plan.checkin.done ? 'Time for a check-in' : 'See where you are now',
+      text: plan.checkin.done ? 'Three questions, about four minutes. See what has changed since your first one.'
+        : 'Answer three questions in about four minutes. Later you will see what has changed.',
+      link: '/?checkin', action: 'Do the check-in',
+    };
+  }
+  const key = offer?.link || '';
+  const hidden = JSON.parse(localStorage.getItem('offerHidden') || 'null');
+  $('offer').hidden = !offer || (hidden?.key === key && Date.now() - hidden.at < HIDE_OFFER_MS);
+  if (!offer) return;
+  $('offer-title').textContent = offer.title;
+  $('offer-text').textContent = offer.text;
+  Object.assign($('offer-open'), { href: offer.link, textContent: offer.action });
+  $('offer-skip').onclick = () => {
+    localStorage.setItem('offerHidden', JSON.stringify({ key, at: Date.now() }));
+    $('offer').hidden = true;
+  };
+}
+
+function showMissions(states = {}) {
+  const places = [...new Set(MISSIONS.map((m) => m.where))];
+  $('mission-list').replaceChildren(...places.flatMap((where) => [
+    el('h2', { textContent: where }),
+    el('ul', { className: 'conv-list' }, ...MISSIONS.filter((m) => m.where === where).map((m) => el('li', {},
+      el('a', { className: 'conv', href: `/?mission=${m.id}` },
+        el('span', { className: 'conv-when', textContent: m.title }),
+        el('span', { className: 'state', textContent: { reached: 'Reached', tried: 'Tried' }[states[m.id]] || '' }),
+        el('span', { className: 'conv-preview', textContent: m.goal }))))),
+  ]));
+}
+
+// Shows what is coming and waits for a tap: browsers play no sound before one.
+function showBrief(kind, back, start, ...parts) {
+  $('brief-kind').textContent = kind;
+  $('brief-back').href = back;
+  $('brief-body').replaceChildren(...parts);
+  $('brief-start').onclick = start;
+  setView('brief');
+}
+
+// first: the session of the first try, when this is the second one.
+async function openMission(mission, first) {
+  let retryOf = null, fixes = [];
+  if (first) {
+    const c = await getJson(`/api/conversation?id=${encodeURIComponent(first)}`);
+    if (c?.mission === mission.id) {
+      retryOf = c.id;
+      fixes = (c.summary?.fixes || []).slice(0, 2);
+    }
+  }
+  showBrief(retryOf ? 'Second try' : 'Mission', '/?missions', () => choose('mission', { mission, retryOf, fixes }),
+    el('h2', { textContent: mission.title }),
+    el('p', { textContent: mission.brief }),
+    ...(retryOf ? [el('h3', { textContent: 'What is different' }), el('p', { textContent: mission.twist.brief })] : []),
+    el('h3', { textContent: 'Your goal' }), el('p', { className: 'goal-text', textContent: mission.goal }),
+    ...(fixes.length ? [el('h3', { textContent: 'Say it right this time' }), ...fixes.map(fixCard)] : []),
+    el('h3', { textContent: 'Try to use' }), phraseList(mission));
+}
+
+async function openCheckin() {
+  const plan = await getJson('/api/plan');
+  if (!plan) return goHome(NET_ERROR, true);
+  const questions = checkinQuestions(plan.checkin.done);
+  showBrief('Check-in', '/', () => choose('checkin', { questions }),
+    el('h2', { textContent: 'Three questions, about four minutes' }),
+    el('p', { textContent: 'The tutor asks and listens, and corrects nothing. Say as much as you can, the way it comes out: this shows how you speak today, not how well you prepared.' }),
+    el('p', { className: 'muted', textContent: plan.checkin.done
+      ? 'Afterwards you see what has changed since your first check-in.'
+      : 'Afterwards you see what stands out in how you speak. In a month you can compare.' }));
+}
+
+// Missions, a mission and the check-in have addresses, so links and the back button work.
+async function openFromAddress() {
+  const query = new URLSearchParams(location.search);
+  const mission = missionById(query.get('mission'));
+  if (mission) return openMission(mission, query.get('retry'));
+  if (query.has('checkin')) return openCheckin();
+  if (query.has('missions') || query.has('mission')) {
+    showMissions();
+    setView('missions');
+    const plan = await getJson('/api/plan');
+    return plan && showMissions(plan.missions);
+  }
+  setView('home');
+  loadPlan();
+}
 
 function goHome(message = '', isError = false) {
   loadAccount(); // the session may have left an alert
+  loadPlan();
   const note = $('home-note');
   note.textContent = message;
   note.hidden = !message;
@@ -945,12 +1167,15 @@ $('end').onclick = $('end-paused').onclick = () => stop();
 feedbackBtn.onclick = () => {
   if (!ready) return;
   ws.send(JSON.stringify({
-    realtimeInput: { text: 'Please give me my feedback for this session so far, then we can keep going.' },
+    realtimeInput: { text: convo.task?.mission
+      ? 'I am stuck. Can you give me a hint?'
+      : 'Please give me my feedback for this session so far, then we can keep going.' },
   }));
 };
 
 $('setup-text').textContent = `${ACCENTS[accentValue()]} accent · ${localStorage.getItem('micName') || 'Default microphone'}`;
 showUsage();
+openFromAddress();
 </script>
 </body>
 </html>

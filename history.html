@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="English Tutor">
@@ -22,51 +23,21 @@
   <div id="view"><p class="muted">Loading…</p></div>
 </main>
 
-<script>
-const $ = (id) => document.getElementById(id);
+<script src="/page.js"></script>
+<script type="module">
+import { missionById } from '/missions.js';
+
 const fmt = (n) => n.toLocaleString('en-US');
 const MODES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
 };
 
-// Builds elements with textContent only: transcripts are never parsed as HTML.
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
-
-const NET_ERROR = 'Could not reach the server. Check your connection and try again.';
-const SERVER_ERROR = 'Something went wrong on the server. Try again in a moment.';
-
-// Errors made here carry text that is fit to show; anything else is a bug and gets generic wording.
-const problem = (message, status) => Object.assign(new Error(message), { plain: true, status });
-const plain = (err) => (err.plain ? err.message : 'Something went wrong. Try again in a moment.');
-
-async function api(path, body) {
-  let res;
-  try {
-    res = await fetch(path, body === undefined ? {} : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw problem(NET_ERROR);
-  }
-  if (res.status === 401) { location.href = '/login'; throw problem('Signed out', 401); }
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw problem(data?.error || SERVER_ERROR, res.status);
-  if (!data || typeof data !== 'object') throw problem(SERVER_ERROR);
-  return data;
-}
-
 const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const modeName = (mode) => (Object.hasOwn(MODES, mode) ? MODES[mode] : String(mode || 'Conversation'));
+const modeName = (c) => missionById(c.mission)?.title
+  || (Object.hasOwn(MODES, c.mode) ? MODES[c.mode] : String(c.mode || 'Conversation'));
 // From the first words to the last save, pauses included.
 const minutes = (c) => `${fmt(Math.max(1, Math.round((c.updatedAt - c.startedAt) / 60000)))} min`;
-const show = (...nodes) => $('view').replaceChildren(...nodes);
 const allSessions = () => el('a', { className: 'btn', href: '/history', textContent: 'History' });
 
 async function showList() {
@@ -79,7 +50,27 @@ async function showList() {
     el('a', { className: 'conv', href: `/history?id=${encodeURIComponent(c.id)}` },
       el('span', { className: 'conv-when', textContent: when(c.startedAt) }),
       el('span', { className: 'conv-meta', textContent: c.fixCount == null ? minutes(c) : `${minutes(c)} · ${fmt(c.fixCount)} to fix` }),
-      el('span', { className: 'conv-preview', textContent: `${modeName(c.mode)}. ${c.preview || ''}` }))))));
+      el('span', { className: 'conv-preview', textContent: `${modeName(c)}${c.retryOf ? ', second try' : ''}. ${c.preview || ''}` }))))));
+}
+
+// A mission is played twice: again right after its corrections, and then it is time for another.
+function nextStep(c) {
+  const mission = missionById(c.mission);
+  const [href, textContent] = !mission ? ['/', 'Practise again']
+    : !c.messages.some((m) => m.role === 'me') ? [`/?mission=${mission.id}`, 'Try it again']
+      : c.retryOf ? ['/?missions', 'Choose another mission']
+        : [`/?mission=${mission.id}&retry=${encodeURIComponent(c.id)}`, 'Play it again with a twist'];
+  return el('a', { className: 'btn primary', href, textContent });
+}
+
+function missionParts(mission, result) {
+  return [
+    title(result.reached ? 'You reached the goal' : 'Not there yet'),
+    ...(result.why ? [el('p', { textContent: result.why })] : []),
+    el('ul', { className: 'phrases', ariaLabel: 'Phrases to use' }, ...mission.phrases.map((p) => el('li', {
+      className: result.phrases.includes(p) ? 'used' : '', textContent: `${p}…`,
+    }))),
+  ];
 }
 
 async function showConversation(id) {
@@ -111,11 +102,11 @@ async function showConversation(id) {
   sessionStorage.removeItem('endNote');
   const summary = el('div', { id: 'summary' });
   show(
-    el('p', { className: 'muted', textContent: `${modeName(c.mode)} · ${minutes(c)} · ${when(c.startedAt)}` }),
+    el('p', { className: 'muted', textContent: `${modeName(c)}${c.retryOf ? ', second try' : ''} · ${minutes(c)} · ${when(c.startedAt)}` }),
     ...(endNote ? [el('p', { className: 'muted', textContent: endNote })] : []),
     summary,
     el('div', { className: 'actions' },
-      el('a', { className: 'btn primary', href: '/', textContent: 'Practise again' }), allSessions(), remove),
+      nextStep(c), allSessions(), remove),
     el('h2', { className: 'section-title', textContent: 'The conversation' }),
     el('div', { className: 'log' }, ...c.messages.map((m) => el('div', { className: `msg ${m.role === 'me' ? 'me' : 'tutor'}` },
       el('span', { className: 'who', textContent: m.role === 'me' ? 'You' : 'Tutor' }),
@@ -123,7 +114,6 @@ async function showConversation(id) {
   await showSummary(summary, c);
 }
 
-const title = (text) => el('h2', { className: 'section-title', textContent: text });
 const NUMBER = ['No', 'One', 'Two', 'Three'];
 
 // The summary is written the first time someone asks for it, then kept.
@@ -141,17 +131,30 @@ async function showSummary(box, c) {
     }
   }
   const fixes = Array.isArray(s?.fixes) ? s.fixes : [];
+  const right = Array.isArray(s?.right) ? s.right : [];
   const words = Array.isArray(s?.words) ? s.words : [];
   const parts = [];
+  const mission = missionById(c.mission);
+  if (mission && s?.mission) parts.push(...missionParts(mission, s.mission));
+  if (s?.checkin) parts.push(title('Your check-in'), ...checkinParts(s.checkin));
+  else if (c.mode === 'checkin') {
+    parts.push(title('Your check-in'), muted('This one was too short to say much. Do it again when you have four minutes.'));
+  }
   if (fixes.length) {
     parts.push(title(`${NUMBER[fixes.length] || fixes.length} ${fixes.length === 1 ? 'thing' : 'things'} to fix`),
       ...fixes.map((f) => el('div', { className: 'fix' },
+        ...(f.again ? [el('small', { textContent: 'This one came back' })] : []),
         el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }))));
   } else {
     const spoke = c.messages.some((m) => m.role === 'me');
     parts.push(title('Nothing to fix'), el('p', { className: 'muted', textContent: spoke
       ? 'No mistakes worth writing down in this session.'
       : 'You did not say anything in this session, so there is nothing to review.' }));
+  }
+  if (right.length) {
+    parts.push(title('You got these right'),
+      el('p', { className: 'muted', textContent: 'You used to get them wrong. This time you did not.' }),
+      el('ul', { className: 'right' }, ...right.map((text) => el('li', { textContent: text }))));
   }
   if (words.length) {
     parts.push(title('Words you picked up'), el('div', { className: 'words' }, ...words.map((w) => el('span', { textContent: w }))));
@@ -160,13 +163,8 @@ async function showSummary(box, c) {
   box.replaceChildren(...parts);
 }
 
-const id = new URLSearchParams(location.search).get('id');
-(id ? showConversation(id) : showList()).catch((err) => {
-  if (err.status === 401) return;
-  if (!err.plain) console.error(err);
-  show(el('p', { className: 'empty', textContent: plain(err) }),
-    el('p', {}, el('a', { className: 'btn small', href: location.href, textContent: 'Try again' })));
-});
+const id = query.get('id');
+open(() => (id ? showConversation(id) : showList()));
 </script>
 </body>
 </html>

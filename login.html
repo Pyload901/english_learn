@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="English Tutor">
@@ -78,7 +79,9 @@ $('form').onsubmit = async (ev) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.');
-    location.href = '/';
+    // Someone who followed a group's link goes back to it.
+    const group = new URLSearchParams(location.search).get('join');
+    location.href = group ? `/join?code=${encodeURIComponent(group)}` : '/';
   } catch (err) {
     $('error').textContent = err.message;
     $('submit').disabled = false;

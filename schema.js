@@ -20,6 +20,7 @@ export const users = pgTable('users', {
   hash: text('hash').notNull(),
   admin: boolean('admin').notNull().default(false),
   disabled: boolean('disabled').notNull().default(false),
+  teacher: boolean('teacher').notNull().default(false), // may have groups; an admin decides
   dailyLimit: integer('daily_limit'), // null: the default limit
   createdAt: ms('created_at').notNull(),
 });
@@ -59,18 +60,49 @@ export const conversations = pgTable('conversations', {
   updatedAt: ms('updated_at').notNull(),
   mode: text('mode').notNull(),
   accent: text('accent').notNull(),
+  mission: text('mission'),   // which one (missions.js) when mode is 'mission'
+  retryOf: uuid('retry_of'),  // a mission's second try: the session of the first one
   messages: jsonb('messages').notNull(), // [{ role: 'me' | 'tutor', text, at }]
   messageCount: integer('message_count').notNull(),
   preview: text('preview').notNull(),
   tokensInput: ms('tokens_input').notNull().default(0),
   tokensOutput: ms('tokens_output').notNull().default(0),
   rev: doublePrecision('rev'), // counts up in the browser; see saveConversation
-  // Written after the session: { fixes: [{ said, better, why }], words: [], next, messageCount }.
+  // Written after the session:
+  // { fixes: [{ said, better, why, again }], right: [], words: [], next, messageCount }.
+  // again: a mistake from an earlier session. right: earlier mistakes got right this time.
+  // Summaries from before mistakes were followed have neither.
+  // A mission adds mission: { reached, why, phrases: [used] }, and a check-in
+  // checkin: { words, before, firstAt, areas: [{ area, now, note, then, change }] }.
   // null until someone asks for it; messageCount says which transcript it was made from.
   summary: jsonb('summary'),
+  // How often the app tried by itself to write a missing summary; back to 0 once written.
+  summaryTries: integer('summary_tries').notNull().default(0),
 }, (t) => [
   primaryKey({ columns: [t.userId, t.id] }),
   index('conversations_recent').on(t.userId, t.startedAt.desc()),
+  index('conversations_updated').on(t.updatedAt),
+]);
+
+// What each person gets wrong, and whether they later get it right. One row for
+// each session a mistake came up in; rows with the same id are the same mistake.
+// Nothing else is stored: when it is due and whether it is learned are worked out
+// from these rows (mistakes.js), so writing a summary again cannot count twice.
+// There is no foreign key to conversations on purpose: only the newest 200 are
+// kept, and a mistake must outlive that. Deleting a session deletes its rows.
+export const mistakes = pgTable('mistakes', {
+  userId: person('user_id').notNull(),
+  id: uuid('id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  result: text('result', { enum: ['wrong', 'right'] }).notNull(),
+  said: text('said'),       // what they said, wrong or right
+  better: text('better'),   // these three are null when the result is 'right'
+  why: text('why'),
+  topic: text('topic'),     // the kind of mistake (TOPICS in mistakes.js); null on older rows
+  at: ms('at').notNull(),   // when the session took place
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.id, t.conversationId] }),
+  index('mistakes_session').on(t.userId, t.conversationId),
 ]);
 
 // Things the app tells a person: a summary is ready, the day's practice is
@@ -90,3 +122,27 @@ export const alerts = pgTable('alerts', {
   uniqueIndex('alerts_once').on(t.userId, t.key),
   index('alerts_recent').on(t.userId, t.createdAt.desc()),
 ]);
+
+// A teacher's group. People join it themselves with its link, after being told
+// what the teacher will see, and can leave whenever they want.
+export const groups = pgTable('groups', {
+  id: uuid('id').primaryKey(),
+  teacherId: person('teacher_id').notNull(),
+  name: text('name').notNull(),
+  code: text('code').notNull().unique(), // what the link carries
+  createdAt: ms('created_at').notNull(),
+}, (t) => [index('groups_teacher').on(t.teacherId)]);
+
+// joined_at is also where the teacher's view begins: nothing from before it is shown.
+export const groupMembers = pgTable('group_members', {
+  groupId: uuid('group_id').notNull().references(() => groups.id, { onDelete: 'cascade' }),
+  userId: person('user_id').notNull(),
+  joinedAt: ms('joined_at').notNull(),
+}, (t) => [primaryKey({ columns: [t.groupId, t.userId] }), index('group_members_user').on(t.userId)]);
+
+// Missions a teacher has asked a group to do.
+export const assignments = pgTable('assignments', {
+  groupId: uuid('group_id').notNull().references(() => groups.id, { onDelete: 'cascade' }),
+  mission: text('mission').notNull(),
+  createdAt: ms('created_at').notNull(),
+}, (t) => [primaryKey({ columns: [t.groupId, t.mission] })]);
