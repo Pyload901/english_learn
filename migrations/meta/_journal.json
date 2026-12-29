@@ -43,6 +43,13 @@
       "when": 1798410525356,
       "tag": "0005_summary_tries",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798510708887,
+      "tag": "0006_missions_and_groups",
+      "breakpoints": true
     }
   ]
 }

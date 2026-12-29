@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Tutor — Join a group</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff">
+<script src="/theme.js"></script>
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="English Tutor">
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
+</head>
+<body>
+<main class="card">
+  <h1 id="name">Join a group</h1>
+  <div class="error" id="error" role="alert"></div>
+  <div id="view"><p class="muted">Loading…</p></div>
+</main>
+
+<script src="/page.js"></script>
+<script>
+// What is said here is a promise: it has to match what /api/teacher/* returns.
+open(async () => {
+  const code = query.get('code') || '';
+  const group = await api(`/api/join?code=${encodeURIComponent(code)}`);
+  $('name').textContent = group.name;
+  const home = el('a', { className: 'btn', href: '/', textContent: group.joined || group.own ? 'Back to practice' : 'Not now' });
+  if (group.own) return show(muted('This is your own group. Send this link to the people you want in it.'), el('div', { className: 'actions' }, home));
+  if (group.joined) return show(muted('You are in this group. You can leave it on your account page.'), el('div', { className: 'actions' }, home));
+  const join = el('button', { className: 'primary', textContent: 'Join the group' });
+  join.onclick = () => act(join, async () => {
+    await api('/api/join', { code });
+    location.href = '/';
+  });
+  show(
+    muted(`This group belongs to ${group.teacher}. From the day you join, they can see:`),
+    el('ul', {},
+      el('li', { textContent: 'the days you practise and the missions you do' }),
+      el('li', { textContent: 'the mistakes the tutor corrects: a short quote of what you said, and the better way to say it' })),
+    muted('They cannot read or hear your conversations, see what your check-ins show, or see anything from before today. They can suggest missions to you. You can leave whenever you want.'),
+    el('div', { className: 'actions' }, join, home));
+});
+</script>
+</body>
+</html>

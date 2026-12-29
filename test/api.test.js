@@ -23,7 +23,7 @@ let server;
 
 // Stands in for the Gemini API: hands out live tokens, and answers a request for
 // a summary with whatever the test put in gemini.summary.
-const gemini = { summary: {}, asked: '', calls: 0, broken: false };
+const gemini = { summary: {}, asked: '', told: '', shape: null, calls: 0, broken: false };
 const geminiServer = http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -34,7 +34,10 @@ const geminiServer = http.createServer(async (req, res) => {
     res.statusCode = 400;
     return res.end(JSON.stringify({ error: { code: 400, message: 'broken for the test' } }));
   }
-  gemini.asked = JSON.parse(body).contents[0].parts[0].text;
+  const request = JSON.parse(body);
+  gemini.asked = request.contents[0].parts[0].text;
+  gemini.told = request.systemInstruction.parts[0].text;
+  gemini.shape = request.generationConfig.responseSchema;
   res.end(JSON.stringify({
     candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(gemini.summary) }] } }],
     usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
@@ -491,13 +494,152 @@ test('what a phone needs to install the app is served without signing in', async
   assert.equal(manifest.status, 200);
   assert.equal(manifest.json.display, 'standalone');
   for (const icon of manifest.json.icons) assert.equal((await api('GET', icon.src)).status, 200, icon.src);
-  for (const path of ['/sw.js', '/offline', '/theme.js', '/icons/apple-touch-icon.png']) assert.equal((await api('GET', path)).status, 200, path);
+  for (const path of ['/sw.js', '/offline', '/theme.js', '/page.js', '/missions.js', '/icons/apple-touch-icon.png']) assert.equal((await api('GET', path)).status, 200, path);
 });
 
 test('the account page needs a signed-in person', async () => {
   const friend = await newPerson(admin.cookie, 'account-page');
   assert.equal((await api('GET', '/account')).status, 302);
   assert.equal((await api('GET', '/account', { cookie: friend.cookie })).status, 200);
+});
+
+// Saves a session of this person and has its summary written.
+async function finish(who, body, summary) {
+  const id = body.id || randomUUID();
+  gemini.summary = { fixes: [], review: [], words: [], next: '', ...summary };
+  assert.equal((await api('POST', '/api/conversations/save', { cookie: who.cookie, body: { ...body, id } })).status, 200);
+  const res = await api('POST', '/api/conversations/summary', { cookie: who.cookie, body: { id } });
+  assert.equal(res.status, 200);
+  return { id, ...res.json.summary };
+}
+const read = async (who, path) => (await api('GET', path, { cookie: who.cookie })).json;
+
+test('a mission is judged by its goal, and its second try does not count as knowing the corrections', async () => {
+  const anna = await newPerson(admin.cookie, 'mission-anna');
+  const fix = { said: 'it depends of the client', better: 'it depends on the client', why: '', topic: 'prepositions', known: 0 };
+  const turns = [say('Hi, what is it?', 'tutor'), say("Would it be possible to move it? It depends of the client. The main reason is that we're late.")];
+  const first = await finish(anna, { mode: 'mission', mission: 'move-deadline', messages: turns },
+    { fixes: [fix], mission: { reached: false, why: 'You did not offer Dana anything.' } });
+  assert.deepEqual(first.mission, {
+    reached: false, why: 'You did not offer Dana anything.', phrases: ['Would it be possible to', 'The main reason is that'],
+  });
+  assert.match(gemini.told, /Get Dana to agree to a new date/);
+  assert.ok(gemini.shape.required.includes('mission') && !gemini.shape.required.includes('checkin'));
+  assert.equal((await read(anna, '/api/plan')).missions['move-deadline'], 'tried');
+  assert.equal((await read(anna, '/api/conversations')).conversations[0].mission, 'move-deadline');
+
+  const second = await finish(anna,
+    { mode: 'mission', mission: 'move-deadline', retryOf: first.id, messages: [say('What if we wait? It depends on the client.')] },
+    { review: [{ known: 1, result: 'right', said: 'It depends on the client' }], mission: { reached: true, why: 'You offered a plan.' } });
+  assert.match(gemini.told, /The client complained this morning/, 'judged with its twist');
+  assert.deepEqual(second.right, ['it depends on the client'], 'the learner is told');
+  assert.equal(second.mission.reached, true);
+  const progress = await read(anna, '/api/progress');
+  assert.deepEqual(progress.mistakes.map((m) => [m.state, m.topic]), [['open', 'prepositions']], 'but it still has to come back another day');
+  assert.equal(progress.missions['move-deadline'], 'reached');
+
+  // In any other session it does count, and the person's own words are kept.
+  await finish(anna, { mode: 'chat', messages: [say('Well, it depends on the weather.')] },
+    { review: [{ known: 1, result: 'right', said: 'it depends on the weather' }] });
+  assert.ok(!gemini.shape.required.includes('mission'));
+  assert.deepEqual((await read(anna, '/api/progress')).mistakes.map((m) => [m.state, m.now]), [['nearly', 'it depends on the weather']]);
+
+  // Made-up missions and second tries of nothing are not kept.
+  const odd = await finish(anna, { mode: 'mission', mission: 'nope', retryOf: first.id, messages: [say('Hello')] });
+  const kept = await read(anna, `/api/conversation?id=${odd.id}`);
+  assert.deepEqual([kept.mission, kept.retryOf, kept.summary.mission], [null, null, undefined]);
+});
+
+test('check-ins are compared with the first one, only with words that were really said', async () => {
+  const anna = await newPerson(admin.cookie, 'checkin-anna');
+  assert.deepEqual((await read(anna, '/api/plan')).checkin, { done: 0, lastAt: null, nextAt: null, due: true });
+  const checkin = (text, value) => finish(anna, { mode: 'checkin', messages: [say('Tell me.', 'tutor'), say(text)] }, { checkin: value });
+  const filler = 'and then we go there because is nice '.repeat(9);
+
+  const short = await checkin('I work in a bank.');
+  assert.equal(short.checkin, undefined);
+  assert.equal((await read(anna, '/api/plan')).checkin.done, 0, 'too short to count');
+
+  const area = (now, then = '', change = '') => ({ area: 'Grammar', now, note: 'A note.', then, change });
+  const first = await checkin(`I work here since three years ${filler}`, [area('I work here since three years', 'x', 'y'), { ...area('never said this'), area: 'Word choice' }]);
+  assert.deepEqual(first.checkin, { words: 78, areas: [{ area: 'Grammar', now: 'I work here since three years', note: 'A note.' }] });
+  assert.ok(!gemini.asked.includes('First check-in'));
+  const plan = (await read(anna, '/api/plan')).checkin;
+  assert.deepEqual([plan.done, plan.due], [1, false]);
+
+  await sqlRun('UPDATE conversations SET started_at = started_at - $1 WHERE id = $2', [30 * 86400000, first.id]);
+  assert.equal((await read(anna, '/api/plan')).checkin.due, true, 'a month later it is time again');
+  const later = [area('I have worked here for four years', 'I work here since three years', 'Now you use the present perfect.'),
+    { ...area('and then we go there', 'not in the first one', 'Made up.'), area: 'Connecting ideas' }];
+  const second = await checkin(`I have worked here for four years ${filler}`, later);
+  assert.match(gemini.asked, /^First check-in:[^]*since three years[^]*Transcript of today:[^]*four years/);
+  assert.equal(second.checkin.before, 78);
+  assert.deepEqual(second.checkin.areas.map((a) => [a.area, a.then, a.change]), [
+    ['Connecting ideas', undefined, undefined], ['Grammar', 'I work here since three years', 'Now you use the present perfect.']]);
+  assert.equal((await read(anna, '/api/progress')).checkins.length, 2);
+});
+
+test('groups: a teacher sees practice since joining and nothing else, and only for their own group', async () => {
+  const [tess, tom, anna, ben] = await Promise.all(['tess', 'tom', 'g-anna', 'g-ben'].map((n) => newPerson(admin.cookie, n)));
+  const teacher = (path, body, who = tess) => api('POST', `/api/teacher/${path}`, { cookie: who.cookie, body });
+  assert.equal((await teacher('group', { name: 'B2' })).status, 403);
+  assert.equal((await api('GET', '/teacher', { cookie: tess.cookie })).location, '/');
+  for (const who of [tess, tom]) await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: who.id, teacher: true } });
+  assert.equal((await teacher('group', { name: '  ' })).status, 400);
+  const id = (await teacher('group', { name: 'B2 Monday' })).json.id;
+  const { code } = (await read(tess, '/api/teacher')).groups[0];
+
+  // Joining is the student's own act, through a link that brings them back after signing in.
+  assert.equal((await api('GET', `/join?code=${code}`)).location, `/login?join=${code}`);
+  assert.equal((await api('GET', '/api/join?code=wrong', { cookie: anna.cookie })).status, 404);
+  const mistake = (said) => ({ fixes: [{ said, better: 'better', why: '', topic: 'verbs', known: 0 }] });
+  const old = await finish(anna, { mode: 'chat', messages: [say('A secret from before')] }, mistake('A secret from before'));
+  await sqlRun('UPDATE mistakes SET at = at - 60000 WHERE conversation_id = $1', [old.id]);
+  assert.deepEqual(await read(anna, `/api/join?code=${code}`), { name: 'B2 Monday', teacher: tess.email, joined: false, own: false });
+  for (const who of [anna, ben]) assert.equal((await api('POST', '/api/join', { cookie: who.cookie, body: { code } })).status, 200);
+  assert.equal((await api('POST', '/api/join', { cookie: tess.cookie, body: { code } })).status, 400, 'not their own group');
+  assert.deepEqual((await read(anna, '/api/groups')).groups, [{ id, name: 'B2 Monday', teacher: tess.email }]);
+
+  // An assigned mission reaches both, once, and goes away when its goal is reached.
+  assert.equal((await teacher('assign', { group: id, mission: 'nope', on: true })).status, 404);
+  await teacher('assign', { group: id, mission: 'refund', on: true });
+  await teacher('assign', { group: id, mission: 'refund', on: true });
+  assert.equal((await read(ben, '/api/alerts')).alerts.filter((a) => a.link === '/?mission=refund').length, 1);
+  assert.deepEqual((await read(anna, '/api/plan')).assigned, [{ mission: 'refund', group: 'B2 Monday' }]);
+  await api('POST', '/token', { cookie: anna.cookie });
+  await finish(anna, { mode: 'mission', mission: 'refund', messages: [say('I buyed these private headphones')] },
+    { ...mistake('I buyed these'), mission: { reached: true, why: '' } });
+  assert.deepEqual((await read(anna, '/api/plan')).assigned, []);
+  assert.equal((await read(ben, '/api/plan')).assigned.length, 1);
+
+  const group = await read(tess, `/api/teacher/group?id=${id}`);
+  assert.deepEqual(group.assigned, [{ mission: 'refund', done: 1 }]);
+  assert.deepEqual(group.topics, [{ topic: 'verbs', people: 1 }]);
+  assert.deepEqual(group.people.map((p) => [p.email, p.days, p.done, p.open]).sort(), [[anna.email, 1, 1, 1], [ben.email, 0, 0, 0]].sort());
+  const person = await read(tess, `/api/teacher/person?group=${id}&id=${anna.id}`);
+  assert.deepEqual(person.mistakes.map((m) => m.said), ['I buyed these']);
+  for (const seen of [group, person]) assert.doesNotMatch(JSON.stringify(seen), /secret|private headphones/);
+
+  // Nobody else gets in, not even another teacher or an admin.
+  for (const who of [tom, admin, anna]) {
+    const expected = who === anna ? 403 : 404;
+    assert.equal((await api('GET', `/api/teacher/group?id=${id}`, { cookie: who.cookie })).status, expected);
+    assert.equal((await api('GET', `/api/teacher/person?group=${id}&id=${anna.id}`, { cookie: who.cookie })).status, expected);
+    for (const [path, body] of [['group/delete', { id }], ['remove', { group: id, id: anna.id }], ['assign', { group: id, mission: 'raise', on: true }]]) {
+      assert.equal((await teacher(path, body, who)).status, expected, path);
+    }
+  }
+  assert.equal((await api('GET', `/api/teacher/person?group=${id}&id=${tom.id}`, { cookie: tess.cookie })).status, 404, 'not in the group');
+
+  // Leaving ends it at once; so does no longer being a teacher.
+  await api('POST', '/api/leave', { cookie: anna.cookie, body: { id } });
+  assert.equal((await api('GET', `/api/teacher/person?group=${id}&id=${anna.id}`, { cookie: tess.cookie })).status, 404);
+  await teacher('remove', { group: id, id: ben.id });
+  assert.deepEqual((await read(ben, '/api/plan')).assigned, []);
+  await teacher('group/delete', { id });
+  assert.equal((await api('GET', `/api/join?code=${code}`, { cookie: ben.cookie })).status, 404);
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: tess.id, teacher: false } });
+  assert.equal((await api('GET', '/api/teacher', { cookie: tess.cookie })).status, 403);
 });
 
 test('conversations: text the database cannot store as-is is cleaned, long text is cut', async () => {

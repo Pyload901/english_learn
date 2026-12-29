@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { users, sessions, invites, usage, conversations, mistakes, alerts } from './schema.js';
+import {
+  users, sessions, invites, usage, conversations, mistakes, alerts, groups, groupMembers, assignments,
+} from './schema.js';
 
 const CONVERSATIONS_KEPT = 200;
 const ALERTS_KEPT = 100;
@@ -190,12 +192,13 @@ export function register({ email, salt, hash, via, inviteCode }) {
   });
 }
 
-// changes may hold disabled and/or dailyLimit (null means "use the default").
+// changes may hold disabled, teacher and/or dailyLimit (null means "use the default").
 // Disabling someone also signs them out everywhere.
 export async function updateUser(id, changes) {
   if (!isUuid(id)) return;
   const set = {};
   if ('disabled' in changes) set.disabled = changes.disabled;
+  if ('teacher' in changes) set.teacher = changes.teacher;
   if ('dailyLimit' in changes) set.dailyLimit = changes.dailyLimit;
   if (!Object.keys(set).length) return;
   await db.transaction(async (tx) => {
@@ -281,12 +284,12 @@ export async function getConversation(userId, id) {
   if (!isUuid(userId) || !isUuid(id)) return null;
   const [row] = await db.select().from(conversations).where(mine(userId, id));
   if (!row) return null;
-  const { startedAt, updatedAt, mode, accent, messages, tokensInput, tokensOutput, rev, summary } = row;
-  return { id, startedAt, updatedAt, mode, accent, messages, tokens: { input: tokensInput, output: tokensOutput }, rev, summary };
+  const { startedAt, updatedAt, mode, accent, mission, retryOf, messages, tokensInput, tokensOutput, rev, summary } = row;
+  return { id, startedAt, updatedAt, mode, accent, mission, retryOf, messages, tokens: { input: tokensInput, output: tokensOutput }, rev, summary };
 }
 
 // Keeps the written summary of a conversation, together with what it says about
-// the person's mistakes: [{ id, result, said, better, why }]. Writing it again
+// the person's mistakes: [{ id, result, said, better, why, topic }]. Writing it again
 // replaces both. Nothing happens if the conversation was deleted meanwhile.
 export async function saveSummary(userId, id, summary, evidence = []) {
   if (!isUuid(userId) || !isUuid(id)) return;
@@ -299,7 +302,7 @@ export async function saveSummary(userId, id, summary, evidence = []) {
     if (evidence.length) {
       await tx.insert(mistakes).values(evidence.map((e) => ({
         userId, id: e.id, conversationId: id, result: e.result,
-        said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, at: row.at,
+        said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, topic: e.topic ?? null, at: row.at,
       })));
     }
   });
@@ -345,7 +348,8 @@ export async function listConversations(userId) {
   return db
     .select({
       id: conversations.id, startedAt: conversations.startedAt, updatedAt: conversations.updatedAt,
-      mode: conversations.mode, messageCount: conversations.messageCount, preview: conversations.preview,
+      mode: conversations.mode, mission: conversations.mission, retryOf: conversations.retryOf,
+      messageCount: conversations.messageCount, preview: conversations.preview,
       // How many corrections the summary holds; null when there is no summary yet.
       fixCount: sql`jsonb_array_length(${conversations.summary} -> 'fixes')`.mapWith(Number),
     })
@@ -358,18 +362,18 @@ export async function listConversations(userId) {
 // The browser picks the id, so repeating a save whose reply was lost cannot
 // make a duplicate, and saving after a delete brings the conversation back.
 // Returns the id, or null for an id that is not a UUID.
-export async function saveConversation(userId, id, { mode, accent, messages, preview, tokens, rev = null }) {
+export async function saveConversation(userId, id, { mode, accent, mission = null, retryOf = null, messages, preview, tokens, rev = null }) {
   id ??= randomUUID();
   if (!isUuid(userId) || !isUuid(id)) return null;
   const now = Date.now();
   const [row] = await db.insert(conversations)
     .values({
-      userId, id, startedAt: now, updatedAt: now, mode, accent, messages,
+      userId, id, startedAt: now, updatedAt: now, mode, accent, mission, retryOf, messages,
       messageCount: messages.length, preview, tokensInput: tokens.input, tokensOutput: tokens.output, rev,
     })
     .onConflictDoUpdate({
       target: [conversations.userId, conversations.id],
-      // The mode, accent and start time of an existing conversation are kept.
+      // What an existing conversation is (mode, mission, accent, start time) is kept.
       set: {
         messages: sql`excluded.messages`,
         messageCount: sql`excluded.message_count`,
@@ -386,8 +390,11 @@ export async function saveConversation(userId, id, { mode, accent, messages, pre
     .returning({ created: sql`(xmax = 0)`.mapWith(Boolean) });
 
   if (row?.created) {
+    // Check-ins are counted apart: a year of practice must not push out the first
+    // one, which is what the later ones are compared with.
+    const sameKind = mode === 'checkin' ? eq(conversations.mode, 'checkin') : ne(conversations.mode, 'checkin');
     const extra = db.select({ id: conversations.id }).from(conversations)
-      .where(eq(conversations.userId, userId)).orderBy(...newestFirst).offset(CONVERSATIONS_KEPT);
+      .where(and(eq(conversations.userId, userId), sameKind)).orderBy(...newestFirst).offset(CONVERSATIONS_KEPT);
     await db.delete(conversations).where(and(eq(conversations.userId, userId), inArray(conversations.id, extra)));
   }
   return id;
@@ -411,6 +418,129 @@ export async function mistakeEvidence(userId, except = null) {
   return db.select().from(mistakes)
     .where(and(eq(mistakes.userId, userId), isUuid(except) ? ne(mistakes.conversationId, except) : undefined))
     .orderBy(asc(mistakes.at));
+}
+
+// ---------- progress ----------
+// These take a list of people, because a teacher's page asks about a whole group.
+export async function mistakeEvidenceOf(userIds) {
+  if (!userIds.length) return [];
+  return db.select().from(mistakes).where(inArray(mistakes.userId, userIds)).orderBy(asc(mistakes.at));
+}
+
+// One row for each mission session that has a summary.
+export async function missionResults(userIds) {
+  if (!userIds.length) return [];
+  return db
+    .select({
+      userId: conversations.userId, mission: conversations.mission, at: conversations.updatedAt,
+      reached: sql`coalesce((${conversations.summary} -> 'mission' ->> 'reached')::boolean, false)`.mapWith(Boolean),
+    })
+    .from(conversations)
+    .where(and(inArray(conversations.userId, userIds), eq(conversations.mode, 'mission'), sql`${conversations.summary} -> 'mission' IS NOT NULL`))
+    .orderBy(asc(conversations.updatedAt));
+}
+
+// The UTC days, since one of them, on which each person practised.
+export async function practiceDays(userIds, since) {
+  if (!userIds.length) return [];
+  return db.select({ userId: usage.userId, day: usage.day }).from(usage)
+    .where(and(inArray(usage.userId, userIds), gt(usage.connections, 0), sql`${usage.day} >= ${since}`))
+    .orderBy(asc(usage.day));
+}
+
+// The person's finished check-ins, oldest first. except leaves one out.
+export async function listCheckins(userId, except = null) {
+  if (!isUuid(userId)) return [];
+  return db.select({ id: conversations.id, startedAt: conversations.startedAt }).from(conversations)
+    .where(and(
+      eq(conversations.userId, userId), eq(conversations.mode, 'checkin'),
+      sql`${conversations.summary} -> 'checkin' IS NOT NULL`,
+      isUuid(except) ? ne(conversations.id, except) : undefined,
+    ))
+    .orderBy(asc(conversations.startedAt), asc(conversations.id));
+}
+
+// ---------- groups ----------
+export async function createGroup(teacherId, name) {
+  const [group] = await db.insert(groups)
+    .values({ id: randomUUID(), teacherId, name, code: randomBytes(12).toString('base64url'), createdAt: Date.now() })
+    .returning();
+  return group;
+}
+
+// The teacher's groups with how many people are in each.
+export function groupsOf(teacherId) {
+  return db.select({ id: groups.id, name: groups.name, code: groups.code, people: count(groupMembers.userId) })
+    .from(groups).leftJoin(groupMembers, eq(groupMembers.groupId, groups.id))
+    .where(eq(groups.teacherId, teacherId))
+    .groupBy(groups.id).orderBy(asc(groups.createdAt), asc(groups.id));
+}
+
+// One group, only for the teacher it belongs to.
+export async function groupFor(teacherId, id) {
+  if (!isUuid(id)) return null;
+  const [group] = await db.select().from(groups).where(and(eq(groups.id, id), eq(groups.teacherId, teacherId)));
+  return group || null;
+}
+
+export async function deleteGroup(id) {
+  await db.delete(groups).where(eq(groups.id, id));
+}
+
+// The group a link leads to, with its teacher.
+export async function groupByCode(code) {
+  const [group] = await db
+    .select({ id: groups.id, name: groups.name, teacherId: groups.teacherId, teacher: users.email })
+    .from(groups).innerJoin(users, eq(users.id, groups.teacherId))
+    .where(and(eq(groups.code, code), eq(users.disabled, false)));
+  return group || null;
+}
+
+export async function joinGroup(groupId, userId) {
+  await db.insert(groupMembers).values({ groupId, userId, joinedAt: Date.now() }).onConflictDoNothing();
+}
+
+export async function leaveGroup(groupId, userId) {
+  if (!isUuid(groupId) || !isUuid(userId)) return;
+  await db.delete(groupMembers).where(and(eq(groupMembers.groupId, groupId), eq(groupMembers.userId, userId)));
+}
+
+export function membersOf(groupId) {
+  return db.select({ id: users.id, email: users.email, joinedAt: groupMembers.joinedAt })
+    .from(groupMembers).innerJoin(users, eq(users.id, groupMembers.userId))
+    .where(and(eq(groupMembers.groupId, groupId), eq(users.disabled, false)))
+    .orderBy(asc(users.email));
+}
+
+// The groups a person is in.
+export function groupsJoined(userId) {
+  return db.select({ id: groups.id, name: groups.name, teacher: users.email })
+    .from(groupMembers).innerJoin(groups, eq(groups.id, groupMembers.groupId)).innerJoin(users, eq(users.id, groups.teacherId))
+    .where(eq(groupMembers.userId, userId)).orderBy(asc(groupMembers.joinedAt));
+}
+
+// Returns whether it was not assigned already.
+export async function assignMission(groupId, mission) {
+  const rows = await db.insert(assignments).values({ groupId, mission, createdAt: Date.now() })
+    .onConflictDoNothing().returning({ mission: assignments.mission });
+  return rows.length > 0;
+}
+
+export async function unassignMission(groupId, mission) {
+  await db.delete(assignments).where(and(eq(assignments.groupId, groupId), eq(assignments.mission, mission)));
+}
+
+export function assignedTo(groupId) {
+  return db.select({ mission: assignments.mission, at: assignments.createdAt }).from(assignments)
+    .where(eq(assignments.groupId, groupId)).orderBy(asc(assignments.createdAt), asc(assignments.mission));
+}
+
+// What the person's teachers have asked them to do, oldest first.
+export function assignedToPerson(userId) {
+  return db.select({ mission: assignments.mission, at: assignments.createdAt, group: groups.name })
+    .from(assignments).innerJoin(groups, eq(groups.id, assignments.groupId))
+    .innerJoin(groupMembers, eq(groupMembers.groupId, groups.id))
+    .where(eq(groupMembers.userId, userId)).orderBy(asc(assignments.createdAt), asc(assignments.mission));
 }
 
 // ---------- alerts ----------

@@ -19,15 +19,16 @@ export function readMistakes(evidence) {
   const found = new Map();
   for (const row of [...evidence].sort((a, b) => a.at - b.at)) {
     let m = found.get(row.id);
-    if (!m) found.set(row.id, m = { id: row.id, timesWrong: 0, timesRight: 0, dueDay: 0, learned: false, lastAt: 0 });
+    if (!m) found.set(row.id, m = { id: row.id, timesWrong: 0, timesRight: 0, dueDay: 0, learned: false, lastAt: 0, now: null });
     m.lastAt = row.at;
     if (row.result === 'wrong') {
       Object.assign(m, {
-        said: row.said, better: row.better, why: row.why,
-        timesWrong: m.timesWrong + 1, timesRight: 0, dueDay: dayOf(row.at), learned: false,
+        said: row.said, better: row.better, why: row.why, topic: row.topic ?? null, session: row.conversationId,
+        timesWrong: m.timesWrong + 1, timesRight: 0, dueDay: dayOf(row.at), learned: false, now: null,
       });
     } else if (m.timesWrong && !m.learned && dayOf(row.at) >= m.dueDay) {
       m.timesRight += 1;
+      m.now = row.said ?? m.now; // how they say it now, in their own words
       if (m.timesRight === TIMES_RIGHT) m.learned = true;
       else m.dueDay = dayOf(row.at) + GAPS[m.timesRight - 1];
     }
@@ -49,4 +50,21 @@ export function dueMistakes(mistakes, now = Date.now()) {
 // ones, because a learned mistake that returns has to be noticed too.
 export function knownMistakes(mistakes) {
   return [...mistakes].sort((a, b) => a.learned - b.learned || b.lastAt - a.lastAt).slice(0, MOST_KNOWN);
+}
+
+// Kinds of mistake, for telling a teacher what a whole group needs. The summary
+// model picks one for each correction.
+export const TOPICS = ['verbs', 'prepositions', 'articles', 'false friends', 'word order', 'word choice', 'other'];
+
+// How many people in a group have each kind of mistake still open, most people
+// first. people: one list of mistakes for each person.
+export function groupTopics(people) {
+  const counts = new Map();
+  for (const mistakes of people) {
+    for (const topic of new Set(mistakes.filter((m) => !m.learned).map((m) => m.topic || 'other'))) {
+      counts.set(topic, (counts.get(topic) || 0) + 1);
+    }
+  }
+  return [...counts].map(([topic, n]) => ({ topic, people: n }))
+    .sort((a, b) => b.people - a.people || TOPICS.indexOf(a.topic) - TOPICS.indexOf(b.topic));
 }
