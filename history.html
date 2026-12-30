@@ -115,6 +115,10 @@ async function showConversation(id) {
 }
 
 const NUMBER = ['No', 'One', 'Two', 'Three'];
+const FIRST_FIXES = 3; // shown open; the rest wait behind a tap, so the page has a clear place to start
+const fixCard = (f) => el('div', { className: 'fix' },
+  ...(f.again ? [el('small', { textContent: 'This one came back' })] : []),
+  el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }));
 
 // The summary is written the first time someone asks for it, then kept.
 async function showSummary(box, c) {
@@ -142,9 +146,12 @@ async function showSummary(box, c) {
   }
   if (fixes.length) {
     parts.push(title(`${NUMBER[fixes.length] || fixes.length} ${fixes.length === 1 ? 'thing' : 'things'} to fix`),
-      ...fixes.map((f) => el('div', { className: 'fix' },
-        ...(f.again ? [el('small', { textContent: 'This one came back' })] : []),
-        el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }))));
+      ...fixes.slice(0, FIRST_FIXES).map(fixCard));
+    const more = fixes.slice(FIRST_FIXES);
+    if (more.length) {
+      parts.push(muted('Start with these. They matter most.'),
+        el('details', {}, el('summary', { textContent: `Show ${more.length} more` }), ...more.map(fixCard)));
+    }
   } else {
     const spoke = c.messages.some((m) => m.role === 'me');
     parts.push(title('Nothing to fix'), el('p', { className: 'muted', textContent: spoke

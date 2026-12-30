@@ -6,7 +6,9 @@ import { scrypt, randomBytes, randomUUID, timingSafeEqual, createHash } from 'no
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
 import * as db from './db.js';
-import { readMistakes, dueMistakes, knownMistakes, groupTopics, TOPICS } from './mistakes.js';
+import { readMistakes, knownMistakes, groupTopics } from './mistakes.js';
+import { RULES, RULE_LIST, IMPACT, ruleById } from './rules.js';
+import { coachNotes } from './coach.js';
 import { missionById, phrasesUsed, CHECKIN_EVERY_DAYS } from './missions.js';
 
 try {
@@ -320,8 +322,9 @@ const SUMMARY_PROMPT = `You review the transcript of a spoken English practice s
 The transcript comes from speech recognition, so ignore punctuation, capital letters and obvious mishearings. Judge only the lines marked "Learner".
 
 Return:
-- fixes: the learner's most important mistakes, at most 3, the ones that matter most for sounding natural. For each: "said" is what the learner said, quoted from the transcript and kept short; "better" is how a native speaker would say it; "why" is one short plain sentence. If the learner made no real mistakes, return an empty list. Never invent a mistake.
-  "topic" is the kind of mistake: "verbs" (tense, form, agreement, gerund or infinitive), "prepositions", "articles", "false friends" (a word that looks like a Spanish one but means something else), "word order", "word choice", or "other".
+- fixes: every real mistake the learner made, however many there are, starting with the ones that matter most for sounding natural. List the same mistake once, even if they made it several times. Leave out sentences that are correct and only a matter of style. For each: "said" is what the learner said, a short piece copied word for word from one Learner line, never from a Tutor line; "better" is how a native speaker would say it; "why" is one short plain sentence. If the learner made no real mistakes, return an empty list. Never invent a mistake.
+  "rule" is the rule it breaks, from the list at the end. Use "other" only if none fits.
+  "impact" is how much it matters: "meaning" if a listener could misunderstand it or would have to stop and think, "clear" if any native speaker would notice it, "small" if it hardly stands out.
   "known" is the number of the known mistake it repeats, or 0. It repeats one when it breaks the same rule or misuses the same word, even in a different sentence. If the learner corrected themselves only after the tutor pointed at the problem, it is still a mistake.
 - review: one entry for every known mistake listed before the transcript, in the same order; an empty list if there are none. Look through all the Learner lines for the same rule or the same word, in any sentence. "known" is its number. "result" is one of:
   "wrong": they made the mistake again at least once, even if they corrected it afterwards.
@@ -330,9 +333,12 @@ Return:
   "unused": it did not come up.
   "said" is what the learner said, copied word for word from one Learner line; empty for "unused".
 - words: up to 5 useful words or phrases the tutor taught or suggested during the session, exactly as the tutor said them. Empty if there were none.
-- next: one sentence saying what to practise next time, built on the fixes. Speak to the learner as "you".
+- next: one sentence saying what to practise next time, built on the first few fixes. Speak to the learner as "you".
 
-Write in plain English. No exclamation marks.`;
+Write in plain English. No exclamation marks.
+
+Rules:
+${RULE_LIST}`;
 
 // Added for a mission: did the learner get done what the scene was about?
 const missionTask = (mission, again) => `
@@ -382,9 +388,9 @@ const SUMMARY_SHAPE = {
         type: 'object',
         properties: {
           said: { type: 'string' }, better: { type: 'string' }, why: { type: 'string' },
-          topic: { type: 'string', enum: TOPICS }, known: { type: 'integer' },
+          rule: { type: 'string', enum: RULES.map((r) => r.id) }, impact: { type: 'string', enum: Object.keys(IMPACT) }, known: { type: 'integer' },
         },
-        required: ['said', 'better', 'why', 'topic', 'known'],
+        required: ['said', 'better', 'why', 'rule', 'impact', 'known'],
       },
     },
     review: {
@@ -424,25 +430,48 @@ function isEcho(quote, before) {
 const whereSaid = (quote, messages) => (bare(quote).trim()
   ? messages.findIndex((m) => m.role === 'me' && bare(m.text).includes(bare(quote))) : -1);
 
+// The learner's words around a quote, or null when there is nothing around it.
+function around(quote, text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const size = quote.split(/\s+/).filter(Boolean).length;
+  const at = words.findIndex((_, i) => bare(words.slice(i, i + size).join(' ')).includes(bare(quote)));
+  if (at < 0 || words.length <= size) return null;
+  return line(words.slice(Math.max(0, at - 10), at + size + 10).join(' '), 200);
+}
+
 // The model's answer is never trusted as-is: wrong shapes become an empty summary.
-// known is the numbered list the model was given. retryOf is the first try of a
+// mistakes is all the person has; known is the numbered list of them the model was given. retryOf is the first try of a
 // mission played again. Returns the summary to keep and what the session says
 // about each mistake, new or known, one entry per mistake.
-function cleanSummary(value, messages, known = [], retryOf = null) {
+function cleanSummary(value, messages, mistakes = [], known = [], retryOf = null) {
   const list = (v) => (Array.isArray(v) ? v : []);
   const knownAs = (n) => (Number.isInteger(n) ? known[n - 1] : undefined);
+  const saidAt = (quote) => whereSaid(quote, messages);
+  const contextOf = (quote) => around(quote, messages[saidAt(quote)].text);
   const evidence = new Map();
 
+  // Which mistake a fix is. With a rule that any sentence shows, the rule decides,
+  // so a person never has it twice; otherwise the model's word is taken.
+  const mine = new Map(mistakes.filter((m) => ruleById(m.rule)?.oneRule).map((m) => [m.rule, m]));
+  const same = (rule, old) => {
+    if (rule.oneRule) return mine.get(rule.id) || (old?.rule ? undefined : old); // one from before rules were recorded gets its rule now
+    return ruleById(old?.rule)?.oneRule ? undefined : old;
+  };
+
   const fixes = list(value?.fixes)
-    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200), topic: f?.topic, old: knownAs(f?.known) }))
-    .filter((f) => f.said && f.better).slice(0, 3)
-    .map(({ old, topic, ...fix }) => {
+    .map((f) => ({ said: line(f?.said, 200), better: line(f?.better, 200), why: line(f?.why, 200), rule: ruleById(f?.rule) || ruleById('other'), importance: IMPACT[f?.impact] || IMPACT.clear, old: knownAs(f?.known) }))
+    .filter((f) => f.better && saidAt(f.said) >= 0) // now and then the model quotes the tutor
+    .map(({ old: named, rule: broken, importance, ...fix }) => {
+      const old = same(broken, named);
+      const rule = ruleById(old?.rule) || broken;
       const id = old?.id || randomUUID();
-      if (!evidence.has(id)) evidence.set(id, { id, result: 'wrong', ...fix, topic: TOPICS.includes(topic) ? topic : 'other' });
-      return { ...fix, again: Boolean(old) };
+      if (rule.oneRule) mine.set(rule.id, { id, rule: rule.id }); // the next one in this session is the same
+      if (!evidence.has(id)) {
+        evidence.set(id, { id, result: 'wrong', ...fix, topic: rule.topic, rule: rule.id, importance, context: contextOf(fix.said) });
+      }
+      return { ...fix, again: mistakes.some((m) => m.id === id) };
     });
 
-  const saidAt = (quote) => whereSaid(quote, messages);
   const right = [];
   for (const wanted of ['wrong', 'right']) { // "wrong" first: it wins if the model says both
     for (const item of list(value?.review)) {
@@ -457,7 +486,10 @@ function cleanSummary(value, messages, known = [], retryOf = null) {
         if (retryOf && old.session === retryOf) continue;
         evidence.set(old.id, { id: old.id, result: 'right', said });
       } else {
-        evidence.set(old.id, { id: old.id, result: 'wrong', said, better: old.better, why: old.why, topic: old.topic });
+        evidence.set(old.id, {
+          id: old.id, result: 'wrong', said, better: old.better, why: old.why,
+          topic: old.topic, rule: old.rule, importance: old.importance, context: contextOf(said),
+        });
       }
     }
   }
@@ -503,7 +535,7 @@ const asTranscript = (messages) => messages.map((m) => `${m.role === 'me' ? 'Lea
 // { kind: 'mission' | 'checkin', prompt, first }.
 async function writeSummary(messages, known, task) {
   const transcript = asTranscript(messages);
-  const earlier = known.map((m, i) => `${i + 1}. said "${m.said}", better "${m.better}"${m.why ? ` (${m.why})` : ''}`).join('\n');
+  const earlier = known.map((m, i) => `${i + 1}. said "${m.said}", better "${m.better}"${m.why ? ` (${m.why})` : ''}${m.rule ? ` [${m.rule}]` : ''}`).join('\n');
   const ask = () => ai.models.generateContent({
     model: SUMMARY_MODEL,
     contents: [
@@ -576,7 +608,8 @@ function summaryAlert(conversation, summary, seen) {
 // mistakes, and counts its tokens. seen: the person is waiting for it on screen.
 async function summarise(user, conversation, seen) {
   const { id, messages, retryOf } = conversation;
-  const known = knownMistakes(readMistakes(await db.mistakeEvidence(user.id, id)));
+  const mistakes = readMistakes(await db.mistakeEvidence(user.id, id));
+  const known = knownMistakes(mistakes, conversation.startedAt);
   const mission = conversation.mode === 'mission' ? missionById(conversation.mission) : null;
   const longEnough = conversation.mode === 'checkin' && totalWords(messages) >= CHECKIN_WORDS;
   let task = null;
@@ -588,7 +621,7 @@ async function summarise(user, conversation, seen) {
     task = { kind: 'checkin', prompt: checkinTask(first), first };
   }
   const written = await writeSummary(messages, known, task);
-  const { summary, evidence } = cleanSummary(written.value, messages, known, retryOf);
+  const { summary, evidence } = cleanSummary(written.value, messages, mistakes, known, retryOf);
   if (mission) {
     const { reached, why } = written.value?.mission || {};
     summary.mission = { reached: reached === true, why: line(why, 300), phrases: phrasesUsed(mission, messages) };
@@ -814,12 +847,11 @@ const routes = {
     const { message } = allowance(user, use);
     if (message) throw new HttpError(429, message);
     if (use.connections >= DAILY_CONNECTION_LIMIT) throw new HttpError(429, dayMessage());
-    // What the tutor should bring back: the page puts it in the tutor's instructions.
-    const due = dueMistakes(readMistakes(await db.mistakeEvidence(user.id)))
-      .map(({ said, better, why }) => ({ said, better, why }));
+    // What the tutor should know about them: the page adds it to the tutor's instructions.
+    const coach = coachNotes(readMistakes(await db.mistakeEvidence(user.id)));
     const token = await createLiveToken();
     await db.addUsage(user.id, { connections: 1 });
-    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, due });
+    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, coach });
   },
 
   'POST /api/usage': async (req, res) => {
