@@ -102,6 +102,9 @@ export const mistakes = pgTable('mistakes', {
   better: text('better'),   // these three are null when the result is 'right'
   why: text('why'),
   topic: text('topic'),     // the kind of mistake (TOPICS in mistakes.js); null on older rows
+  rule: text('rule'),       // the rule it breaks (rules.js); null on older rows
+  importance: integer('importance'), // 1 to 3 (IMPACT in rules.js); null on older rows
+  context: text('context'), // the learner's words around it, so the tutor knows what it was about
   at: ms('at').notNull(),   // when the session took place
 }, (t) => [
   primaryKey({ columns: [t.userId, t.id, t.conversationId] }),

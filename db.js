@@ -311,7 +311,8 @@ export async function saveSummary(userId, id, summary, evidence = []) {
     if (evidence.length) {
       await tx.insert(mistakes).values(evidence.map((e) => ({
         userId, id: e.id, conversationId: id, result: e.result,
-        said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, topic: e.topic ?? null, at: row.at,
+        said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, topic: e.topic ?? null,
+        rule: e.rule ?? null, importance: e.importance ?? null, context: e.context ?? null, at: row.at,
       })));
     }
   });

@@ -107,6 +107,12 @@ async function api(method, path, { body, cookie, headers = {} } = {}) {
 const email = (name) => `${name}-${randomUUID().slice(0, 8)}@example.com`;
 const PASSWORD = 'correct horse battery';
 
+// What the tutor is told to bring back, in the learner's words.
+async function due(who) {
+  const { coach } = (await api('POST', '/token', { cookie: who.cookie })).json;
+  return [...coach.matchAll(/^\d\. They said "([^"]*)"/gm)].map((m) => m[1]);
+}
+
 async function newInvite(adminCookie) {
   const res = await api('POST', '/api/admin/invite', { cookie: adminCookie });
   assert.equal(res.status, 200);
@@ -358,7 +364,6 @@ test('mistakes come back in later sessions until they are got right on three sep
   const anna = await newPerson(admin.cookie, 'mistakes-anna');
   const ben = await newPerson(admin.cookie, 'mistakes-ben');
   const DAY = 86400000;
-  const due = async (who) => (await api('POST', '/token', { cookie: who.cookie })).json.due;
   // One session in which Anna says something, and the summary the model writes for it.
   const session = async (text, summary, { daysAgo = 0, id = randomUUID() } = {}) => {
     gemini.summary = { fixes: [], review: [], words: [], next: '', ...summary }; // first: the app may get there before us
@@ -374,7 +379,7 @@ test('mistakes come back in later sessions until they are got right on three sep
   const first = await session('Well, I am married with Tom.', { fixes: [{ ...married, known: 0 }] }, { daysAgo: 20 });
   assert.deepEqual(first.summary.fixes, [{ ...married, again: false }]);
   assert.ok(!gemini.asked.includes('Known mistakes'), 'there was nothing to look for yet');
-  assert.deepEqual(await due(anna), [married]);
+  assert.deepEqual(await due(anna), [married.said]);
   assert.deepEqual(await due(ben), [], 'nobody else gets it');
 
   // Got wrong again: still one mistake, now in the newer words.
@@ -382,7 +387,7 @@ test('mistakes come back in later sessions until they are got right on three sep
   const second = await session('My cousin, she is married with a doctor', { fixes: [{ ...cousin, known: 1 }] }, { daysAgo: 15 });
   assert.match(gemini.asked, /Known mistakes:\n1\. said "I am married with Tom"/);
   assert.equal(second.summary.fixes[0].again, true);
-  assert.deepEqual(await due(anna), [cousin]);
+  assert.deepEqual(await due(anna), [cousin.said]);
 
   // "Right" needs the learner's own words behind it, and a number that exists.
   const ok = { known: 1, result: 'right', said: 'married to a nurse' };
@@ -401,7 +406,7 @@ test('mistakes come back in later sessions until they are got right on three sep
   assert.deepEqual((await right(12)).summary.right, ['she is married to a doctor']);
   await right(11); // too soon to count
   await right(9);
-  assert.deepEqual(await due(anna), [cousin], 'two times right is not enough');
+  assert.deepEqual(await due(anna), [cousin.said], 'two times right is not enough');
   const last = await right(1);
   assert.deepEqual(await due(anna), [], 'learned');
 
@@ -418,6 +423,57 @@ test('mistakes come back in later sessions until they are got right on three sep
   assert.equal((await due(anna)).length, 1, 'the third time right is gone, so it is open again');
   const rows = await sqlRun('SELECT count(DISTINCT id)::int AS n FROM mistakes WHERE user_id = $1', [anna.id]);
   assert.equal(rows[0].n, 1, 'one mistake all along');
+});
+
+test('a summary keeps every mistake, in the order given, and remembers them all', async () => {
+  const anna = await newPerson(admin.cookie, 'many-anna');
+  const id = randomUUID();
+  const fixes = Array.from({ length: 12 }, (_, i) => ({ said: `wrong ${i}`, better: `right ${i}`, why: '', known: 0 }));
+  const tutors = { said: 'Do you talk to him', better: 'Have you talked to him', why: '', known: 0 };
+  gemini.summary = { fixes: [tutors, ...fixes], review: [], words: [], next: '' }; // what the tutor said is not her mistake
+  await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id, mode: 'chat', messages: [say('Do you talk to him?', 'tutor'), say(fixes.map((f) => f.said).join(', '))] } });
+  const { json } = await api('POST', '/api/conversations/summary', { cookie: anna.cookie, body: { id } });
+  assert.deepEqual(json.summary.fixes.map((f) => f.said), fixes.map((f) => f.said));
+  const [{ n }] = await sqlRun('SELECT count(DISTINCT id)::int AS n FROM mistakes WHERE user_id = $1', [anna.id]);
+  assert.equal(n, 12);
+  assert.equal((await due(anna)).length, 3, 'still three at a time in a session');
+});
+
+test('mistakes with the same rule are one weakness, and the tutor hears what it was about', async () => {
+  const anna = await newPerson(admin.cookie, 'rules-anna');
+  const session = async (text, fixes) => {
+    const id = randomUUID();
+    gemini.summary = { fixes: fixes.map((f) => ({ better: `better ${f.said}`, why: '', impact: 'clear', known: 0, ...f })), review: [], words: [], next: '' };
+    await api('POST', '/api/conversations/save', { cookie: anna.cookie, body: { id, mode: 'chat', messages: [say(text)] } });
+    return (await api('POST', '/api/conversations/summary', { cookie: anna.cookie, body: { id } })).json.summary.fixes;
+  };
+  const stored = () => sqlRun('SELECT DISTINCT id, rule FROM mistakes WHERE user_id = $1 ORDER BY rule', [anna.id]);
+
+  const first = await session('Well yesterday I have finished the report for my boss, and on Monday I have seen Tom. It depends of the budget.', [
+    { said: 'yesterday I have finished', rule: 'past-simple' }, { said: 'on Monday I have seen', rule: 'past-simple' },
+    { said: 'It depends of', rule: 'preposition-after-word', impact: 'small' }]);
+  assert.deepEqual(first.map((f) => f.again), [false, false, false], 'all three are shown, and none is old');
+  assert.deepEqual((await stored()).map((r) => r.rule), ['past-simple', 'preposition-after-word'], 'but one rule is one mistake');
+
+  // The model did not notice that it is the same rule, or named the wrong one: the rule decides.
+  const [again] = await session('Last week I have bought a car', [{ said: 'Last week I have bought', rule: 'past-simple', known: 2 }]);
+  assert.equal(again.again, true);
+  assert.equal((await stored()).length, 2);
+  // Words are learned one by one, so another preposition is another mistake; an unknown rule is "other".
+  await session('She is married with Tom and it is very funny', [
+    { said: 'married with', rule: 'preposition-after-word', impact: 'small' }, { said: 'very funny', rule: 'made-up' }]);
+  assert.deepEqual((await stored()).map((r) => r.rule), ['other', 'past-simple', 'preposition-after-word', 'preposition-after-word']);
+  assert.match(gemini.asked, /\[past-simple\]/, 'the model is told which rule each known mistake breaks');
+
+  const { coach } = (await api('POST', '/token', { cookie: anna.cookie })).json;
+  assert.match(coach, /main weakness now: past simple for something finished/);
+  assert.match(coach, /^1\. They said "Last week I have bought"[^\n]*What they were saying then: "Last week I have bought a car"[^\n]*Wrong in 2 sessions/m);
+
+  // One from before rules were recorded gets its rule when it is made again, and stays one mistake.
+  await sqlRun("UPDATE mistakes SET rule = NULL WHERE user_id = $1 AND rule = 'other'", [anna.id]);
+  const number = async () => { await session('Nothing new', []); return Number(gemini.asked.match(/(\d+)\. said "very funny"/)[1]); };
+  await session('is very easy and is very nice', [{ said: 'is very easy', rule: 'missing-subject', known: await number() }, { said: 'is very nice', rule: 'missing-subject' }]);
+  assert.equal((await stored()).filter((r) => r.rule === 'missing-subject').length, 1);
 });
 
 test('a session closed without ending it gets its summary, its mistakes and an alert by itself', async () => {
@@ -446,7 +502,7 @@ test('a session closed without ending it gets its summary, its mistakes and an a
   const ancient = await save([say('I am agree')], 5 * 24 * 60);
   const closed = await save([say('I am agree')], 11);
   assert.deepEqual((await written(closed, 1)).fixes, [{ ...fix, again: false }]);
-  assert.deepEqual((await api('POST', '/token', { cookie: anna.cookie })).json.due, [fix]);
+  assert.deepEqual(await due(anna), [fix.said]);
   const news = (await api('GET', '/api/alerts', { cookie: anna.cookie })).json.alerts.filter((a) => a.title === 'Your summary is ready');
   assert.deepEqual(news.map((a) => [a.link, a.read]), [[`/history?id=${closed}`, false]]);
   await wait(500);
@@ -541,7 +597,7 @@ const read = async (who, path) => (await api('GET', path, { cookie: who.cookie }
 
 test('a mission is judged by its goal, and its second try does not count as knowing the corrections', async () => {
   const anna = await newPerson(admin.cookie, 'mission-anna');
-  const fix = { said: 'it depends of the client', better: 'it depends on the client', why: '', topic: 'prepositions', known: 0 };
+  const fix = { said: 'it depends of the client', better: 'it depends on the client', why: '', rule: 'preposition-after-word', impact: 'clear', known: 0 };
   const turns = [say('Hi, what is it?', 'tutor'), say("Would it be possible to move it? It depends of the client. The main reason is that we're late.")];
   const first = await finish(anna, { mode: 'mission', mission: 'move-deadline', messages: turns },
     { fixes: [fix], mission: { reached: false, why: 'You did not offer Dana anything.' } });
@@ -617,7 +673,7 @@ test('groups: a teacher sees practice since joining and nothing else, and only f
   // Joining is the student's own act, through a link that brings them back after signing in.
   assert.equal((await api('GET', `/join?code=${code}`)).location, `/login?join=${code}`);
   assert.equal((await api('GET', '/api/join?code=wrong', { cookie: anna.cookie })).status, 404);
-  const mistake = (said) => ({ fixes: [{ said, better: 'better', why: '', topic: 'verbs', known: 0 }] });
+  const mistake = (said) => ({ fixes: [{ said, better: 'better', why: '', rule: 'irregular-verb', impact: 'clear', known: 0 }] });
   const old = await finish(anna, { mode: 'chat', messages: [say('A secret from before')] }, mistake('A secret from before'));
   await sqlRun('UPDATE mistakes SET at = at - 60000 WHERE conversation_id = $1', [old.id]);
   assert.deepEqual(await read(anna, `/api/join?code=${code}`), { name: 'B2 Monday', teacher: tess.email, joined: false, own: false });
@@ -644,6 +700,7 @@ test('groups: a teacher sees practice since joining and nothing else, and only f
   const person = await read(tess, `/api/teacher/person?group=${id}&id=${anna.id}`);
   assert.deepEqual(person.mistakes.map((m) => m.said), ['I buyed these']);
   for (const seen of [group, person]) assert.doesNotMatch(JSON.stringify(seen), /secret|private headphones/);
+  assert.match((await api('POST', '/token', { cookie: anna.cookie })).json.coach, /private headphones/, 'only her tutor knows what it was about');
 
   // Nobody else gets in, not even another teacher or an admin.
   for (const who of [tom, admin, anna]) {

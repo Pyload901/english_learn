@@ -448,25 +448,15 @@ function recap() {
     + `do not restart or re-greet):\n${lines.join('\n').slice(-6000)}`;
 }
 
-// Mistakes from earlier sessions that are due today (the server chooses them).
-// Pronunciation is left out: there the learner repeats sentences the tutor gives.
-function comeback() {
-  if (!convo.due?.length || convo.mode === 'pron') return '';
-  const lines = convo.due.map((m) => `- They said "${m.said}". Better: "${m.better}".${m.why ? ` ${m.why}` : ''}`);
-  return `\n\nMistakes from the learner's earlier sessions that should come back in this one:\n${lines.join('\n')}
-
-How to bring them back:
-- Once the conversation is going, ask questions whose answer needs the same rule or word, one mistake at a time, spread over the session. Stay on the session focus and the learner's topic.
-- Do not say you are testing them. Until they have tried, never use the correct wording yourself, not even inside a question: for "married to", ask "Who is her husband?", not "Who is she married to?". The point is to see if they get it right on their own.
-- If they get it right, tell them in a few words that they used to get this wrong. If they make the mistake again, tell them it came back and let them fix it.`;
-}
-
 // What the tutor is told. In a mission it plays a part and corrects nothing, and a
 // check-in is done without help, so neither gets the coaching rules or old mistakes.
 function instructions() {
   if (convo.task?.mission) return missionPrompt(convo.task.mission, Boolean(convo.task.retryOf));
   if (convo.task?.questions) return checkinPrompt(convo.task.questions);
-  return `${BASE_PROMPT}\n\n${MODES[convo.mode]}${comeback()}`;
+  // What the server knows about them (coach.js). Not in Pronunciation: there the
+  // learner repeats sentences the tutor gives.
+  const notes = convo.coach && convo.mode !== 'pron' ? `\n\n${convo.coach}` : '';
+  return `${BASE_PROMPT}\n\n${MODES[convo.mode]}${notes}`;
 }
 
 // ---------- audio out (24 kHz PCM16 from the model) ----------
@@ -786,7 +776,7 @@ async function connect(how = resumeHandle ? 'resume' : 'recap') {
   render();
   const info = await getToken();
   if (!info || g !== gen) return;
-  convo.due ??= info.due; // the same ones for the whole session, however often it reconnects
+  convo.coach ??= info.coach; // the same for the whole session, however often it reconnects
 
   const soFar = how === 'recap' ? recap() : '';
   const greet = how === 'fresh' || (how === 'recap' && !soFar);
