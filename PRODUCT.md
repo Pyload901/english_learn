@@ -26,7 +26,7 @@ Three things together, which a general language app does not offer:
 
 1. **Made for Spanish speakers.** The tutor listens for the mistakes Spanish produces in English: sentences built the Spanish way, false friends, wrong prepositions, "b" for "v", an "e" before words starting with "s", syllable-by-syllable rhythm. This exists today.
 2. **A tutor that remembers you.** Mistakes and vocabulary carry over from one session to the next, and each session leaves something written to review. **Mistakes: built.** Each session ends in a written summary, and what it corrects comes back in later conversations until the student gets it right on three separate days. **Not built yet:** vocabulary does not carry over; it stays in the summary.
-3. **Made for academies and groups.** Access is by invitation, with an admin and a daily limit per person. Teachers have groups, see what each group needs and assign missions. This exists today.
+3. **Made for academies and groups.** Access is by invitation, with an admin and an hourly limit per person. Teachers have groups, see what each group needs and assign missions. This exists today.
 
 ## Operating Context
 
@@ -46,7 +46,7 @@ Three things together, which a general language app does not offer:
 Confirmed, in the code today:
 
 - Voice conversation on the Gemini Live API, with a written transcript of both sides.
-- Accounts with email and password, invites, an admin page, and a daily usage limit per person that the admin can change.
+- Accounts with email and password, invites, an admin page, and an hourly usage limit per person that the admin can change.
 - Everyone shares one API key, so usage has a real cost per minute and limits are part of the product.
 - No password reset by email yet.
 - The tutor assumes one level for everyone (upper-intermediate). This is intended: the product serves that level only.
@@ -58,7 +58,7 @@ Explicitly undecided:
 - **Language of the interface.** Everything is in English today. English, Spanish, or a choice has not been decided.
 - **How much the teacher sees.** Built on 2026-12-28 with a careful default, for the owner to confirm: days practised, missions and corrected mistakes since joining, never conversations, and only after the student accepts.
 - **Who lets students in.** Each new account still needs an invite from an admin; a teacher's group link does not create accounts.
-- **Plans and prices.** How daily limits map to what people pay.
+- **Plans and prices.** How usage limits map to what people pay.
 
 ## Brand Commitments
 

@@ -145,7 +145,7 @@
     </nav>
   </div>
   <div class="goal">
-    <div class="goal-line"><span id="goal-label">Daily challenge</span><span id="goal-text"></span></div>
+    <div class="goal-line"><span id="goal-label">This hour’s practice</span><span id="goal-text"></span></div>
     <div class="meter" id="goal-bar" role="progressbar" aria-labelledby="goal-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
   </div>
   <p class="notice" id="home-note" role="alert" hidden></p>
@@ -664,12 +664,12 @@ function syncMic() {
 }
 
 // ---------- token usage (as reported by the API, one report per turn) ----------
-const daily = { used: 0, limit: 0 };
+const hourly = { used: 0, limit: 0 };
 const fmt = (n) => n.toLocaleString('en-US');
 
-// How much of today's practice is used, 0 to 100. The limit is counted in
+// How much of this hour's practice is used, 0 to 100. The limit is counted in
 // tokens, which mean nothing to a learner, so it is shown as a share.
-const dayShare = () => (daily.limit ? Math.min(100, Math.round((daily.used / daily.limit) * 100)) : 0);
+const hourShare = () => (hourly.limit ? Math.min(100, Math.round((hourly.used / hourly.limit) * 100)) : 0);
 
 // Time spent talking in this session; a pause stops the clock.
 let talkedMs = 0, liveSince = 0;
@@ -677,11 +677,11 @@ const talked = () => talkedMs + (liveSince ? Date.now() - liveSince : 0);
 const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
 function showUsage() {
-  const share = dayShare();
-  $('goal-text').textContent = daily.limit ? `${share}% of today used` : '';
+  const share = hourShare();
+  $('goal-text').textContent = hourly.limit ? `${share}% used` : '';
   $('goal-bar').setAttribute('aria-valuenow', share);
   $('goal-bar').firstElementChild.style.width = `${share}%`;
-  $('s-meta').textContent = daily.limit ? `${clock(talked())} · ${share}% of today used` : clock(talked());
+  $('s-meta').textContent = hourly.limit ? `${clock(talked())} · ${share}% of this hour used` : clock(talked());
 }
 setInterval(() => { if (liveSince) showUsage(); }, 1000);
 
@@ -692,7 +692,7 @@ async function addUsage(u) {
   usage.output += output;
   showUsage();
   touch();
-  // The server keeps each person's daily total.
+  // The server keeps each person's total. It sends a message once they have to wait.
   try {
     const res = await fetch('/api/usage', {
       method: 'POST',
@@ -702,11 +702,10 @@ async function addUsage(u) {
     if (res.status === 401) return void (location.href = '/login');
     if (res.status === 409) return wrongAccount();
     if (!res.ok) return;
-    Object.assign(daily, await res.json());
+    const now = await res.json();
+    Object.assign(hourly, now);
     showUsage();
-    if (phase !== 'idle' && daily.used >= daily.limit) {
-      stop('You have reached your limit for today. It resets at midnight UTC.', true);
-    }
+    if (phase !== 'idle' && now.message) stop(now.message, true);
   } catch {}
 }
 
@@ -733,7 +732,7 @@ async function loadAccount() {
     $('admin-link').hidden = !me.admin;
     $('alerts-dot').hidden = !me.unreadAlerts;
     $('alerts-link').setAttribute('aria-label', me.unreadAlerts ? `Alerts, ${me.unreadAlerts} new` : 'Alerts');
-    Object.assign(daily, me.usage);
+    Object.assign(hourly, me.usage);
     showUsage();
   } catch {}
 }
@@ -746,6 +745,8 @@ function initials(email) {
 }
 
 loadAccount();
+// A new hour brings new practice: show it when someone comes back to an open page.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && phase === 'idle') loadAccount(); });
 
 // ---------- Gemini Live session ----------
 const HANDSHAKE_MS = 15000;
@@ -768,7 +769,7 @@ async function getToken() {
   if (res.status === 409) return void wrongAccount();
   const info = await res.json().catch(() => null);
   if (res.ok && info?.token) return info;
-  // Only a clear answer from our server (such as the daily limit) ends the session.
+  // Only a clear answer from our server (such as the hourly limit) ends the session.
   if (res.status < 500 && info?.error) {
     loadAccount(); // the limit may have changed since the page loaded
     throw new Problem(info.error);

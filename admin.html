@@ -30,9 +30,9 @@
   </table></div>
 
   <h2>People</h2>
-  <p class="muted">Daily limit is in tokens and resets at midnight UTC. Leave it empty to use the default (<span id="default-limit"></span>). A teacher can create groups and see how the people in them are doing, but not their conversations.</p>
+  <p class="muted">Hourly limit is in tokens and starts again every hour. Leave it empty to use the default (<span id="default-limit"></span>). A teacher can create groups and see how the people in them are doing, but not their conversations.</p>
   <div class="table-wrap"><table>
-    <thead><tr><th>Email</th><th>Used today</th><th>Daily limit</th><th>Status</th><th>Teacher</th><th></th></tr></thead>
+    <thead><tr><th>Email</th><th>Used today</th><th>Hourly limit</th><th>Status</th><th>Teacher</th><th></th></tr></thead>
     <tbody id="users"></tbody>
   </table></div>
 </main>
@@ -97,11 +97,11 @@ async function load() {
   $('users').replaceChildren(...data.users.map((user) => {
     const limit = el('input', {
       type: 'number', min: 0, step: 1000, placeholder: fmt(data.defaultLimit),
-      value: user.dailyLimit ?? '', ariaLabel: `Daily limit for ${user.email}`,
+      value: user.hourlyLimit ?? '', ariaLabel: `Hourly limit for ${user.email}`,
     });
     const save = el('button', { textContent: 'Save' });
     save.onclick = () => run(() => api('/api/admin/user', {
-      id: user.id, dailyLimit: limit.value === '' ? null : Math.round(Number(limit.value)),
+      id: user.id, hourlyLimit: limit.value === '' ? null : Math.round(Number(limit.value)),
     }));
     const toggle = el('button', { textContent: user.disabled ? 'Enable' : 'Disable', disabled: user.admin });
     toggle.onclick = () => run(() => api('/api/admin/user', { id: user.id, disabled: !user.disabled }));

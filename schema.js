@@ -21,7 +21,8 @@ export const users = pgTable('users', {
   admin: boolean('admin').notNull().default(false),
   disabled: boolean('disabled').notNull().default(false),
   teacher: boolean('teacher').notNull().default(false), // may have groups; an admin decides
-  dailyLimit: integer('daily_limit'), // null: the default limit
+  hourlyLimit: integer('hourly_limit'), // tokens; null: the default limit
+  dailyLimit: integer('daily_limit'), // no longer read: limits were per day until migration 0007
   createdAt: ms('created_at').notNull(),
 });
 
@@ -49,6 +50,8 @@ export const usage = pgTable('usage', {
   input: ms('input').notNull().default(0),
   output: ms('output').notNull().default(0),
   connections: integer('connections').notNull().default(0),
+  hour: integer('hour').notNull().default(0),   // the last hour with any use, in hours since 1970
+  hourTokens: ms('hour_tokens').notNull().default(0), // input and output in that hour
 }, (t) => [primaryKey({ columns: [t.userId, t.day] })]);
 
 // The key is (person, id): the browser picks the id, and an id chosen by one
@@ -105,8 +108,8 @@ export const mistakes = pgTable('mistakes', {
   index('mistakes_session').on(t.userId, t.conversationId),
 ]);
 
-// Things the app tells a person: a summary is ready, the day's practice is
-// nearly used. key stops the same alert being written twice (one "limit
+// Things the app tells a person: a summary is ready, an hour's practice is
+// used up. key stops the same alert being written twice (one "limit
 // reached" per day, one "summary ready" per conversation).
 export const alerts = pgTable('alerts', {
   id: uuid('id').primaryKey(),

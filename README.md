@@ -10,7 +10,7 @@ A web app for practising spoken English with a voice tutor on the Gemini Live AP
 - **Session summary:** ending a session opens its written summary: what to fix, words picked up, what to practise next, and the conversation itself. It is written once by a text model (`SUMMARY_MODEL`) and kept; its tokens count toward the person's day.
 - **Mistakes that come back:** what a summary corrects is remembered. When a mistake is due, the tutor steers a later conversation toward it without saying so (up to three per session, not in Pronunciation), and the summary says whether it came back or was got right. After being got right it waits 2 days, then 7; the third time right it counts as learned. Getting it wrong starts it again. The rules are in `mistakes.js`. A mistake is recorded when the session's summary is written; if someone closes the app without ending the session, the app writes that summary by itself about ten minutes later and leaves an alert. Deleting a session also deletes what it recorded.
 - **History:** every session, each opening its summary.
-- **Alerts:** the bell on Home. The app writes an alert when a summary is ready, when 80% of the day's practice is used, when it is all used, and when an admin changes the person's daily limit. New accounts get a welcome.
+- **Alerts:** the bell on Home. The app writes an alert when a summary is ready, when an hour's practice is used up (at most once a day), and when an admin changes the person's hourly limit. New accounts get a welcome.
 - **Install:** the app is a PWA. On a phone, "Add to Home screen" (or the browser's Install) gives it its own icon and opens it without the browser's bars. It still needs the internet; with no connection it shows a "No connection" page. The icons in `icons/` are placeholders.
 - **Your account:** tutor accent, microphone, light or dark, groups, sign out. Accent, microphone and theme are kept in the browser, not in the account.
 
@@ -19,7 +19,7 @@ A web app for practising spoken English with a voice tutor on the Gemini Live AP
 People sign in with an email and password. New accounts need an invite link, which an admin creates on the **Admin** page (one link per person).
 
 - **First admin:** register with the value of `APP_PASSWORD` as the invite code. That works only until an admin exists.
-- **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 500,000, resets at midnight UTC). An admin can change it per person or disable an account.
+- **Hourly limit:** everyone shares one Gemini API key, so each person has a token limit that starts again every hour (`HOURLY_TOKEN_LIMIT`, default 2,000,000). An admin can change it per person or disable an account. A ceiling per day (`DAILY_TOKEN_LIMIT`, default 10,000,000, resets at midnight UTC) keeps one person from using the full hourly limit all day.
 - **Forgotten password:** there is no reset by email yet.
 
 ### Teachers and groups
@@ -94,7 +94,8 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 | `DATABASE_URL` | Postgres connection string, `postgres://user:password@host:5432/database`. Required. For a hosted database that needs TLS, add `?sslmode=require`. |
 | `DATABASE_POOL_SIZE` | Most database connections one copy of the app opens. Default 10. |
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
-| `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
+| `HOURLY_TOKEN_LIMIT` | Default tokens per person per hour. Default 2,000,000. Every turn counts the whole conversation so far again, so one long session uses far more than several short ones. |
+| `DAILY_TOKEN_LIMIT` | Most tokens per person per day, whatever their hourly limit. Default 10,000,000. If it is lower than a person's hourly limit, the hourly limit counts. |
 | `SUMMARY_MODEL` | Text model that writes session summaries (default `gemini-flash-lite-latest`). |
 | `CATCH_UP_SECONDS` | How often to look for sessions closed without ending them, to write their summary. Default 60. |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |

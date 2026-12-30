@@ -46,8 +46,8 @@
       <select id="mic"><option value="">Default microphone</option></select>
     </label>
     <div class="row">
-      <span>Daily challenge</span>
-      <span class="value" id="today"></span>
+      <span>This hour’s practice</span>
+      <span class="value" id="hour"></span>
     </div>
   </div>
   <p class="muted" id="mic-hint" hidden>Your microphones are listed here once you have allowed the microphone in a session.</p>
@@ -172,7 +172,7 @@ async function load() {
     $('admin-link').hidden = !me.admin;
     $('alerts-count').textContent = me.unreadAlerts ? `${me.unreadAlerts} new` : '';
     const share = me.usage.limit ? Math.min(100, Math.round((me.usage.used / me.usage.limit) * 100)) : 0;
-    $('today').textContent = `${share}% of today used`;
+    $('hour').textContent = `${share}% used`;
     await showGroups(me.teacher);
     const list = await (await fetch('/api/conversations')).json();
     const n = list.conversations.length;

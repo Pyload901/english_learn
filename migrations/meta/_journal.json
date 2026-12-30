@@ -50,6 +50,13 @@
       "when": 1798510708887,
       "tag": "0006_missions_and_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798656384689,
+      "tag": "0007_hourly_limit",
+      "breakpoints": true
     }
   ]
 }
