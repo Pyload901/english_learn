@@ -70,7 +70,7 @@ async function startServer() {
       ...process.env, PORT, HOST: '127.0.0.1', DATABASE_URL, DATA_DIR: dataDir,
       GOOGLE_AI_STUDIO_API_KEY: 'not-a-real-key',
       GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${geminiServer.address().port}`, APP_PASSWORD: ADMIN_CODE,
-      DAILY_TOKEN_LIMIT: '1000', CATCH_UP_SECONDS: '0.2',
+      HOURLY_TOKEN_LIMIT: '1000', DAILY_TOKEN_LIMIT: '3000', CATCH_UP_SECONDS: '0.2',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -210,7 +210,7 @@ test('sign in, sign out, wrong password', async () => {
   assert.equal((await api('GET', '/api/me', { cookie: friend.cookie })).status, 200, 'other sessions stay signed in');
 });
 
-test('usage adds up exactly and the daily limit cuts a person off', async () => {
+test('usage adds up exactly and the hourly limit cuts a person off', async () => {
   const friend = await newPerson(admin.cookie);
   const adds = await Promise.all(Array.from({ length: 10 }, () =>
     api('POST', '/api/usage', { cookie: friend.cookie, body: { input: 30, output: 20 } })));
@@ -222,14 +222,42 @@ test('usage adds up exactly and the daily limit cuts a person off', async () => 
   const listed = (await api('GET', '/api/admin', { cookie: admin.cookie })).json.users.find((u) => u.id === friend.id);
   assert.equal(listed.usedToday, 500);
 
-  const lower = await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: friend.id, dailyLimit: 400 } });
+  const lower = await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: friend.id, hourlyLimit: 400 } });
   assert.equal(lower.status, 200);
-  assert.deepEqual((await api('GET', '/api/me', { cookie: friend.cookie })).json.usage, { used: 500, limit: 400 });
-  assert.equal((await api('POST', '/token', { cookie: friend.cookie })).status, 429);
+  const full = (await api('GET', '/api/me', { cookie: friend.cookie })).json.usage;
+  assert.deepEqual([full.used, full.limit], [500, 400]);
+  assert.match(full.message, /this hour.* in \d+ minutes?\.$/);
+  const refused = await api('POST', '/token', { cookie: friend.cookie });
+  assert.equal(refused.status, 429);
+  assert.match(refused.json.error, /this hour/);
 
-  const reset = await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: friend.id, dailyLimit: null } });
+  const reset = await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: friend.id, hourlyLimit: null } });
   assert.equal(reset.status, 200);
   assert.equal((await api('GET', '/api/me', { cookie: friend.cookie })).json.usage.limit, 1000);
+});
+
+test('a new hour gives the practice back, until the ceiling for the day', async () => {
+  const friend = await newPerson(admin.cookie);
+  const use = async (input) => (await api('POST', '/api/usage', { cookie: friend.cookie, body: { input, output: 0 } })).json;
+  const usageNow = async () => (await api('GET', '/api/me', { cookie: friend.cookie })).json.usage;
+  const anHourPasses = () => sqlRun('UPDATE usage SET hour = hour - 1 WHERE user_id = $1', [friend.id]);
+
+  assert.match((await use(1200)).message, /this hour/);
+  await anHourPasses();
+  assert.deepEqual(await usageNow(), { used: 0, limit: 1000 });
+  assert.deepEqual(await use(300), { used: 300, limit: 1000 }, 'the count starts again');
+
+  await anHourPasses();
+  const last = await use(1600); // 3100 today; the ceiling in tests is 3000
+  assert.match(last.message, /today/);
+  await anHourPasses();
+  const later = await usageNow();
+  assert.match(later.message, /today/, 'a new hour does not lift the ceiling');
+  assert.equal(later.used, 1000, 'shown as used up');
+  assert.equal((await api('POST', '/token', { cookie: friend.cookie })).status, 429);
+
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: friend.id, hourlyLimit: 5000 } });
+  assert.equal((await usageNow()).message, undefined, 'the ceiling is never lower than one hour');
 });
 
 test('a disabled account is signed out and cannot sign back in', async () => {
@@ -441,7 +469,7 @@ test('a session closed without ending it gets its summary, its mistakes and an a
   await written(failing, 1);
 });
 
-test('alerts: a welcome, practice nearly used and used up (once each), read one or all, each person their own', async () => {
+test('alerts: a welcome, an hour used up (once a day), read one or all, each person their own', async () => {
   const anna = await newPerson(admin.cookie, 'alerts-anna');
   const ben = await newPerson(admin.cookie, 'alerts-ben');
   const alerts = async (who) => (await api('GET', '/api/alerts', { cookie: who.cookie })).json.alerts;
@@ -460,23 +488,20 @@ test('alerts: a welcome, practice nearly used and used up (once each), read one 
   // The limit in tests is 1000 tokens.
   await use(anna, 500);
   assert.equal((await alerts(anna)).length, 1, 'half used is not news');
-  await use(anna, 350);
-  await use(anna, 10);
-  assert.equal((await alerts(anna)).filter((a) => a.title.startsWith('Most of today')).length, 1, 'told once at 80%');
-  await use(anna, 200);
+  await use(anna, 600);
   await use(anna, 200);
   list = await alerts(anna);
-  assert.equal(list.filter((a) => a.title.startsWith('You have used all')).length, 1, 'told once at the limit');
-  assert.equal(list.length, 3);
-  assert.equal(await unread(anna), 3);
+  assert.equal(list.filter((a) => a.title.startsWith('You have used an hour')).length, 1, 'told once at the limit');
+  assert.equal(list.length, 2);
+  assert.equal(await unread(anna), 2);
 
   const read = (who, body) => api('POST', '/api/alerts/read', { cookie: who.cookie, body });
   await read(ben, { id: list[0].id });
-  assert.equal(await unread(anna), 3, 'nobody else can read your alerts for you');
+  assert.equal(await unread(anna), 2, 'nobody else can read your alerts for you');
   await read(anna, { id: list[0].id });
-  assert.equal(await unread(anna), 2);
+  assert.equal(await unread(anna), 1);
   await read(anna, { id: 'not-an-id' });
-  assert.equal(await unread(anna), 2);
+  assert.equal(await unread(anna), 1);
   await read(anna, {});
   assert.equal(await unread(anna), 0);
   assert.ok((await alerts(anna)).every((a) => a.read));
@@ -484,9 +509,9 @@ test('alerts: a welcome, practice nearly used and used up (once each), read one 
   assert.equal(await unread(ben), 1, 'Ben still has only his welcome');
 
   // A change made by an admin reaches the person it is about.
-  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, dailyLimit: 5000 } });
-  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, dailyLimit: 5000 } });
-  assert.equal((await alerts(ben)).filter((a) => a.title === 'Your daily practice was changed').length, 1, 'the same limit again is not a change');
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, hourlyLimit: 5000 } });
+  await api('POST', '/api/admin/user', { cookie: admin.cookie, body: { id: ben.id, hourlyLimit: 5000 } });
+  assert.equal((await alerts(ben)).filter((a) => a.title === 'Your practice time was changed').length, 1, 'the same limit again is not a change');
 });
 
 test('what a phone needs to install the app is served without signing in', async () => {
@@ -760,7 +785,7 @@ test('data from the old JSON files is copied into an empty database, once', asyn
 
   const login = await api('POST', '/api/login', { body: { email: 'ben@example.com', password: PASSWORD } });
   assert.equal(login.status, 200, 'an old password still works');
-  assert.deepEqual((await api('GET', '/api/me', { cookie: login.cookie })).json.usage, { used: 150, limit: 700 });
+  assert.deepEqual((await api('GET', '/api/me', { cookie: login.cookie })).json.usage, { used: 0, limit: 700 }, 'the old daily limit becomes hourly');
 
   const list = (await api('GET', '/api/conversations', { cookie: login.cookie })).json.conversations;
   assert.equal(list.length, 1);

@@ -26,6 +26,7 @@ let db;
 const isUuid = (id) => typeof id === 'string' && UUID.test(id);
 export const isConversationId = isUuid;
 export const today = () => new Date().toISOString().slice(0, 10); // UTC day
+const thisHour = () => Math.floor(Date.now() / 3600000);
 
 export async function open(connectionString) {
   pool = new pg.Pool({ connectionString, max: Number(process.env.DATABASE_POOL_SIZE || 10) });
@@ -75,7 +76,7 @@ export async function importFromFiles(dir) {
       await tx.insert(users).values({
         id: u.id, email: text(u.email).trim().toLowerCase(), salt: u.salt, hash: u.hash,
         admin: Boolean(u.admin), disabled: Boolean(u.disabled),
-        dailyLimit: Number.isInteger(u.dailyLimit) ? u.dailyLimit : null, createdAt: u.createdAt || Date.now(),
+        hourlyLimit: Number.isInteger(u.dailyLimit) ? u.dailyLimit : null, createdAt: u.createdAt || Date.now(),
       });
       done.users += 1;
     }
@@ -192,14 +193,14 @@ export function register({ email, salt, hash, via, inviteCode }) {
   });
 }
 
-// changes may hold disabled, teacher and/or dailyLimit (null means "use the default").
+// changes may hold disabled, teacher and/or hourlyLimit (null means "use the default").
 // Disabling someone also signs them out everywhere.
 export async function updateUser(id, changes) {
   if (!isUuid(id)) return;
   const set = {};
   if ('disabled' in changes) set.disabled = changes.disabled;
   if ('teacher' in changes) set.teacher = changes.teacher;
-  if ('dailyLimit' in changes) set.dailyLimit = changes.dailyLimit;
+  if ('hourlyLimit' in changes) set.hourlyLimit = changes.hourlyLimit;
   if (!Object.keys(set).length) return;
   await db.transaction(async (tx) => {
     await tx.update(users).set(set).where(eq(users.id, id));
@@ -253,28 +254,36 @@ export async function deleteInvite(code) {
 }
 
 // ---------- usage ----------
-const counts = { input: usage.input, output: usage.output, connections: usage.connections };
+const counts = {
+  input: usage.input, output: usage.output, connections: usage.connections, hour: usage.hour, hourTokens: usage.hourTokens,
+};
+// hourTokens belongs to the hour it was counted in; in any later hour it is 0.
+const asOfNow = ({ hour, hourTokens, ...day }) => ({ ...day, hourTokens: hour === thisHour() ? hourTokens : 0 });
 
-export async function usageToday(userId) {
+// What the person has used today, and in the current hour.
+export async function usageNow(userId) {
   const [row] = await db.select(counts).from(usage)
     .where(and(eq(usage.userId, userId), eq(usage.day, today())));
-  return row || { input: 0, output: 0, connections: 0 };
+  return row ? asOfNow(row) : { input: 0, output: 0, connections: 0, hourTokens: 0 };
 }
 
 // Adds to today's row in one statement, so reports arriving together all count.
+// The first report of a new hour starts that hour's count again.
 export async function addUsage(userId, { input = 0, output = 0, connections = 0 }) {
   const [row] = await db.insert(usage)
-    .values({ userId, day: today(), input, output, connections })
+    .values({ userId, day: today(), input, output, connections, hour: thisHour(), hourTokens: input + output })
     .onConflictDoUpdate({
       target: [usage.userId, usage.day],
       set: {
         input: sql`${usage.input} + excluded.input`,
         output: sql`${usage.output} + excluded.output`,
         connections: sql`${usage.connections} + excluded.connections`,
+        hour: sql`excluded.hour`,
+        hourTokens: sql`CASE WHEN ${usage.hour} = excluded.hour THEN ${usage.hourTokens} ELSE 0 END + excluded.hour_tokens`,
       },
     })
     .returning(counts);
-  return row;
+  return asOfNow(row);
 }
 
 // ---------- conversations ----------

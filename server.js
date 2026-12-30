@@ -31,14 +31,16 @@ const SUMMARY_MODEL = process.env.SUMMARY_MODEL || 'gemini-flash-lite-latest';
 // Whoever registers with this as their invite code becomes the first admin.
 // It stops working once an admin exists.
 const ADMIN_CODE = process.env.APP_PASSWORD || '';
-const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 2000000);
-// Token counts are reported by the browser, so this second limit is counted
+// What a person can use each hour. An admin can change it per person.
+const HOURLY_TOKEN_LIMIT = Number(process.env.HOURLY_TOKEN_LIMIT || 2000000);
+// A ceiling few should ever reach: without it, someone could spend the hourly limit 24 times a day.
+const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 10000000);
+// Token counts are reported by the browser, so this last limit is counted
 // here on the server and cannot be skipped. One connection lasts about 10 minutes,
 // and every Resume or automatic reconnect uses another one.
 const DAILY_CONNECTION_LIMIT = Number(process.env.DAILY_CONNECTION_LIMIT || 200);
 
 const SESSION_TTL_MS = 30 * 86400000;
-const LIMIT_MESSAGE = 'You have reached your limit for today. It resets at midnight UTC.';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 if (!DATABASE_URL) {
@@ -228,11 +230,31 @@ async function requireTeacher(req) {
   return user;
 }
 
-const limitFor = (user) => user.dailyLimit ?? DAILY_TOKEN_LIMIT;
+const HOUR_MS = 3600000;
+const limitFor = (user) => user.hourlyLimit ?? HOURLY_TOKEN_LIMIT;
 
-async function usageSummary(user) {
-  const use = await db.usageToday(user.id);
-  return { used: use.input + use.output, limit: limitFor(user) };
+// "23 minutes" or "5 hours" until the clock next passes a multiple of span (UTC).
+function waitFor(span) {
+  const minutes = Math.ceil((span - (Date.now() % span)) / 60000);
+  const [n, unit] = minutes > 60 ? [Math.ceil(minutes / 60), 'hour'] : [minutes, 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+const dayMessage = () => `You have used all of today\u2019s practice. You can practise again in ${waitFor(24 * HOUR_MS)}.`;
+
+// The person's hour as the pages show it. message is there only when they have
+// to wait, and says how long. Once the day's ceiling is reached the hour counts
+// as used up. The ceiling is never lower than one hour's limit.
+function allowance(user, use) {
+  const limit = limitFor(user);
+  if (use.input + use.output >= Math.max(DAILY_TOKEN_LIMIT, limit)) {
+    return { used: Math.max(use.hourTokens, limit), limit, message: dayMessage() };
+  }
+  if (use.hourTokens >= limit) {
+    return { used: use.hourTokens, limit, message: limit
+      ? `You have used this hour\u2019s practice. You can go on in ${waitFor(HOUR_MS)}.`
+      : 'Practice is turned off for your account. Ask the person who invited you.' };
+  }
+  return { used: use.hourTokens, limit };
 }
 
 // Postgres text cannot hold a NUL character or half of a surrogate pair.
@@ -524,26 +546,19 @@ const MODE_NAMES = {
 const NUMBERS = ['Nothing', 'One thing', 'Two things', 'Three things'];
 const utcDay = () => new Date().toISOString().slice(0, 10);
 
-// Adds to the person's day and tells them, once a day each, when their
-// practice is nearly used and when it is used up.
+// Adds to the person's use and tells them when an hour's practice is used up.
+// Once a day is enough: the hours after that say it on the screen itself.
 async function countUsage(user, added) {
   const use = await db.addUsage(user.id, added);
-  const limit = limitFor(user);
-  const now = use.input + use.output;
-  const before = now - (added.input || 0) - (added.output || 0);
-  const crossed = (share) => limit > 0 && before < limit * share && now >= limit * share;
-  if (crossed(1)) {
+  const now = allowance(user, use);
+  const before = use.hourTokens - (added.input || 0) - (added.output || 0);
+  if (now.limit > 0 && before < now.limit && use.hourTokens >= now.limit) {
     await db.addAlert(user.id, {
-      key: `limit:${utcDay()}`, title: 'You have used all of today\u2019s practice',
-      body: 'It resets at midnight UTC. Your sessions and summaries stay in History.', link: '/history', action: 'Open History',
-    });
-  } else if (crossed(0.8)) {
-    await db.addAlert(user.id, {
-      key: `nearly:${utcDay()}`, title: 'Most of today\u2019s practice is used',
-      body: 'More than 80% is gone. There is room for one more short session.', link: '/', action: 'Practise now',
+      key: `limit:${utcDay()}`, title: 'You have used an hour\u2019s practice',
+      body: 'You get more at the start of every hour. Your sessions and summaries stay in History.', link: '/history', action: 'Open History',
     });
   }
-  return { used: now, limit };
+  return now;
 }
 
 function summaryAlert(conversation, summary, seen) {
@@ -788,17 +803,17 @@ const routes = {
   'GET /api/me': async (req, res) => {
     const user = await requireUser(req);
     sendJson(res, 200, {
-      id: user.id, email: user.email, admin: user.admin, teacher: user.teacher || user.admin, usage: await usageSummary(user),
+      id: user.id, email: user.email, admin: user.admin, teacher: user.teacher || user.admin, usage: allowance(user, await db.usageNow(user.id)),
       unreadAlerts: await db.unreadAlerts(user.id),
     });
   },
 
   'POST /token': async (req, res) => {
     const user = await requireUser(req);
-    const use = await db.usageToday(user.id);
-    if (use.input + use.output >= limitFor(user) || use.connections >= DAILY_CONNECTION_LIMIT) {
-      throw new HttpError(429, LIMIT_MESSAGE);
-    }
+    const use = await db.usageNow(user.id);
+    const { message } = allowance(user, use);
+    if (message) throw new HttpError(429, message);
+    if (use.connections >= DAILY_CONNECTION_LIMIT) throw new HttpError(429, dayMessage());
     // What the tutor should bring back: the page puts it in the tutor's instructions.
     const due = dueMistakes(readMistakes(await db.mistakeEvidence(user.id)))
       .map(({ said, better, why }) => ({ said, better, why }));
@@ -1022,10 +1037,10 @@ const routes = {
     await requireAdmin(req);
     const [users, invites] = await Promise.all([db.usersWithUsage(), db.openInvites()]);
     sendJson(res, 200, {
-      defaultLimit: DAILY_TOKEN_LIMIT,
+      defaultLimit: HOURLY_TOKEN_LIMIT,
       users: users.map((u) => ({
         id: u.id, email: u.email, admin: u.admin, teacher: u.teacher, disabled: u.disabled,
-        dailyLimit: u.dailyLimit, usedToday: u.usedToday, createdAt: u.createdAt,
+        hourlyLimit: u.hourlyLimit, usedToday: u.usedToday, createdAt: u.createdAt,
       })),
       invites,
     });
@@ -1055,18 +1070,18 @@ const routes = {
       if (target.id === admin.id) throw new HttpError(400, 'You cannot disable your own account.');
       changes.disabled = Boolean(body.disabled);
     }
-    if ('dailyLimit' in body) {
-      const limit = body.dailyLimit;
+    if ('hourlyLimit' in body) {
+      const limit = body.hourlyLimit;
       if (limit !== null && !(Number.isInteger(limit) && limit >= 0 && limit <= 1e9)) {
         throw new HttpError(400, 'Limit must be a whole number of tokens.');
       }
-      changes.dailyLimit = limit;
+      changes.hourlyLimit = limit;
     }
     await db.updateUser(target.id, changes);
-    if ('dailyLimit' in changes && changes.dailyLimit !== target.dailyLimit && target.id !== admin.id) {
+    if ('hourlyLimit' in changes && changes.hourlyLimit !== target.hourlyLimit && target.id !== admin.id) {
       await db.addAlert(target.id, {
-        key: `limit-changed:${Date.now()}`, title: 'Your daily practice was changed',
-        body: 'The person who manages your account changed how much you can practise each day.', link: null, action: null,
+        key: `limit-changed:${Date.now()}`, title: 'Your practice time was changed',
+        body: 'The person who manages your account changed how much you can practise each hour.', link: null, action: null,
       });
     }
     sendJson(res, 200, { ok: true });

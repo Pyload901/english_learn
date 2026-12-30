@@ -28,7 +28,7 @@
 import { MISSIONS } from '/missions.js';
 
 // The last four weeks, a dot for each day; filled when the person practised.
-// Days are counted in UTC, like the daily limit.
+// Days are counted in UTC.
 function calendar(days) {
   const practised = new Set(days);
   const dots = [...Array(28).keys()].map((i) => new Date(Date.now() - (27 - i) * 86400000).toISOString().slice(0, 10))
