@@ -19,7 +19,7 @@ A web app for practising spoken English with a voice tutor on the Gemini Live AP
 People sign in with an email and password. New accounts need an invite link, which an admin creates on the **Admin** page (one link per person).
 
 - **First admin:** register with the value of `APP_PASSWORD` as the invite code. That works only until an admin exists.
-- **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 500,000, resets at midnight UTC). An admin can change it per person or disable an account.
+- **Daily limit:** everyone shares one Gemini API key, so each person has a daily token limit (`DAILY_TOKEN_LIMIT`, default 2,000,000, resets at midnight UTC). An admin can change it per person or disable an account.
 - **Forgotten password:** there is no reset by email yet.
 
 ### Teachers and groups
@@ -94,7 +94,7 @@ Settings, as environment variables or a `.env` file next to `server.js`:
 | `DATABASE_URL` | Postgres connection string, `postgres://user:password@host:5432/database`. Required. For a hosted database that needs TLS, add `?sslmode=require`. |
 | `DATABASE_POOL_SIZE` | Most database connections one copy of the app opens. Default 10. |
 | `HOST`, `PORT` | Address to listen on. Defaults to `127.0.0.1` and `3000`. |
-| `DAILY_TOKEN_LIMIT` | Default tokens per person per day. |
+| `DAILY_TOKEN_LIMIT` | Default tokens per person per day. Default 2,000,000. Every turn counts the whole conversation so far again, so one long session uses far more than several short ones. |
 | `SUMMARY_MODEL` | Text model that writes session summaries (default `gemini-flash-lite-latest`). |
 | `CATCH_UP_SECONDS` | How often to look for sessions closed without ending them, to write their summary. Default 60. |
 | `DAILY_CONNECTION_LIMIT` | Connections per person per day (one lasts about 10 minutes; each resume or reconnect uses one). Default 200. |

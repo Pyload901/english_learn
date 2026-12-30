@@ -31,7 +31,7 @@ const SUMMARY_MODEL = process.env.SUMMARY_MODEL || 'gemini-flash-lite-latest';
 // Whoever registers with this as their invite code becomes the first admin.
 // It stops working once an admin exists.
 const ADMIN_CODE = process.env.APP_PASSWORD || '';
-const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 500000);
+const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 2000000);
 // Token counts are reported by the browser, so this second limit is counted
 // here on the server and cannot be skipped. One connection lasts about 10 minutes,
 // and every Resume or automatic reconnect uses another one.
