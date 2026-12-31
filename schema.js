@@ -72,7 +72,11 @@ export const conversations = pgTable('conversations', {
   tokensOutput: ms('tokens_output').notNull().default(0),
   rev: doublePrecision('rev'), // counts up in the browser; see saveConversation
   // Written after the session:
-  // { fixes: [{ said, better, why, again }], right: [], words: [], next, messageCount }.
+  // { fixes: [{ said, better, why, again }], right: [], words: [], next, messageCount,
+  //   upgrades: [{ said, kind, options: [{ say, phrase, when }] }], leaned: [{ word, times }],
+  //   practised: [{ phrase, result }], used: [phrase] }.
+  // upgrades: better ways to say what was not wrong. leaned: basic words said again and
+  // again. practised: only in Vocabulary. used: phrases they learned and said by themselves.
   // again: a mistake from an earlier session. right: earlier mistakes got right this time.
   // Summaries from before mistakes were followed have neither.
   // A mission adds mission: { reached, why, phrases: [used] }, and a check-in
@@ -109,6 +113,32 @@ export const mistakes = pgTable('mistakes', {
 }, (t) => [
   primaryKey({ columns: [t.userId, t.id, t.conversationId] }),
   index('mistakes_session').on(t.userId, t.conversationId),
+]);
+
+// The phrases a person chose to keep from their summaries, to practise. This is the
+// only vocabulary list there is: each person's own.
+export const phrases = pgTable('phrases', {
+  id: uuid('id').primaryKey(),
+  userId: person('user_id').notNull(),
+  key: text('key').notNull(),   // the phrase as phraseKey() writes it, so nobody has one twice
+  say: text('say').notNull(),
+  meaning: text('meaning'),     // null for one the tutor taught aloud
+  said: text('said'),           // what they said in its place
+  conversationId: uuid('conversation_id').notNull(), // where it came from
+  createdAt: ms('created_at').notNull(),
+}, (t) => [uniqueIndex('phrases_once').on(t.userId, t.key), index('phrases_session').on(t.userId, t.conversationId)]);
+
+// One row for each session a kept phrase came up in. When it returns is worked out
+// from these rows (vocabulary.js), as with mistakes.
+export const phrasePractice = pgTable('phrase_practice', {
+  phraseId: uuid('phrase_id').notNull().references(() => phrases.id, { onDelete: 'cascade' }),
+  userId: person('user_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  result: text('result', { enum: ['alone', 'helped'] }).notNull(),
+  at: ms('at').notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.phraseId, t.conversationId] }),
+  index('phrase_practice_session').on(t.userId, t.conversationId),
 ]);
 
 // Things the app tells a person: a summary is ready, an hour's practice is

@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import {
-  users, sessions, invites, usage, conversations, mistakes, alerts, groups, groupMembers, assignments,
+  users, sessions, invites, usage, conversations, mistakes, phrases, phrasePractice, alerts, groups, groupMembers, assignments,
 } from './schema.js';
 
 const CONVERSATIONS_KEPT = 200;
@@ -298,9 +298,10 @@ export async function getConversation(userId, id) {
 }
 
 // Keeps the written summary of a conversation, together with what it says about
-// the person's mistakes: [{ id, result, said, better, why, topic }]. Writing it again
-// replaces both. Nothing happens if the conversation was deleted meanwhile.
-export async function saveSummary(userId, id, summary, evidence = []) {
+// the person's mistakes: [{ id, result, said, better, why, topic }], and about the
+// phrases they are learning: [{ phraseId, result }]. Writing it again replaces all
+// three. Nothing happens if the conversation was deleted meanwhile.
+export async function saveSummary(userId, id, summary, evidence = [], practice = []) {
   if (!isUuid(userId) || !isUuid(id)) return;
   await db.transaction(async (tx) => {
     // The update locks the row, so two summaries of one session take turns.
@@ -314,6 +315,14 @@ export async function saveSummary(userId, id, summary, evidence = []) {
         said: e.said ?? null, better: e.better ?? null, why: e.why ?? null, topic: e.topic ?? null,
         rule: e.rule ?? null, importance: e.importance ?? null, context: e.context ?? null, at: row.at,
       })));
+    }
+    await tx.delete(phrasePractice).where(practisedIn(userId, id));
+    if (practice.length) {
+      // Someone may have taken a phrase off their list while the summary was written.
+      const kept = await tx.select({ id: phrases.id }).from(phrases)
+        .where(and(eq(phrases.userId, userId), inArray(phrases.id, practice.map((p) => p.phraseId)))).for('key share');
+      const rows = practice.filter((p) => kept.some((k) => k.id === p.phraseId));
+      if (rows.length) await tx.insert(phrasePractice).values(rows.map((p) => ({ ...p, userId, conversationId: id, at: row.at })));
     }
   });
 }
@@ -415,6 +424,9 @@ export async function deleteConversation(userId, id) {
   await db.transaction(async (tx) => {
     await tx.delete(conversations).where(mine(userId, id));
     await tx.delete(mistakes).where(fromSession(userId, id)); // they quote what was said in it
+    await tx.delete(phrasePractice).where(practisedIn(userId, id));
+    // A phrase they chose stays on their list, without the quote.
+    await tx.update(phrases).set({ said: null }).where(and(eq(phrases.userId, userId), eq(phrases.conversationId, id)));
   });
 }
 
@@ -428,6 +440,39 @@ export async function mistakeEvidence(userId, except = null) {
   return db.select().from(mistakes)
     .where(and(eq(mistakes.userId, userId), isUuid(except) ? ne(mistakes.conversationId, except) : undefined))
     .orderBy(asc(mistakes.at));
+}
+
+// ---------- phrases being learned ----------
+const practisedIn = (userId, id) => and(eq(phrasePractice.userId, userId), eq(phrasePractice.conversationId, id));
+
+// Returns the phrase's id, whether it was new or already on the list, or null when the list is full.
+const PHRASES_KEPT = 1000;
+export async function keepPhrase(userId, { key, say, meaning = null, said = null, conversationId }) {
+  const [{ kept }] = await db.select({ kept: count() }).from(phrases).where(eq(phrases.userId, userId));
+  if (kept < PHRASES_KEPT) {
+    await db.insert(phrases).values({ id: randomUUID(), userId, key, say, meaning, said, conversationId, createdAt: Date.now() })
+      .onConflictDoNothing({ target: [phrases.userId, phrases.key] });
+  }
+  const [row] = await db.select({ id: phrases.id }).from(phrases).where(and(eq(phrases.userId, userId), eq(phrases.key, key)));
+  return row?.id ?? null;
+}
+
+export async function removePhrase(userId, id) {
+  if (!isUuid(userId) || !isUuid(id)) return;
+  await db.delete(phrases).where(and(eq(phrases.userId, userId), eq(phrases.id, id)));
+}
+
+// { phrases, practice } for vocabulary.js to read. except leaves out what one session
+// showed: the one whose summary is about to be written.
+export async function phraseRows(userId, except = null) {
+  if (!isUuid(userId)) return { phrases: [], practice: [] };
+  const [kept, practice] = await Promise.all([
+    db.select().from(phrases).where(eq(phrases.userId, userId)).orderBy(asc(phrases.createdAt), asc(phrases.id)),
+    db.select().from(phrasePractice)
+      .where(and(eq(phrasePractice.userId, userId), isUuid(except) ? ne(phrasePractice.conversationId, except) : undefined))
+      .orderBy(asc(phrasePractice.at)),
+  ]);
+  return { phrases: kept, practice };
 }
 
 // ---------- progress ----------

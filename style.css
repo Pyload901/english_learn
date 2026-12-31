@@ -213,6 +213,16 @@ td.empty { padding: var(--space-4) var(--space-3); font-size: 14px; }
 .phrases li.used::before { content: "✓"; }
 .fix.done { background: var(--surface-container); color: var(--ink); }
 
+/* better ways to say something: each with a button that keeps its phrase */
+.upgrade p small, .upgrade .option small { display: block; font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.upgrade .option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-2); box-shadow: inset 0 1px 0 var(--surface-high); }
+.upgrade .option > div { min-width: 0; overflow-wrap: anywhere; }
+.upgrade b { font: 600 16px/24px var(--font-sans); }
+.keep { flex: none; }
+.keep[aria-pressed="true"] { background: var(--primary-container); color: var(--on-primary-container); }
+.keep[aria-pressed="true"]::before { content: "✓"; }
+.right li small { display: block; font: 400 13px/18px var(--font-sans); color: var(--ink-muted); }
+
 /* progress */
 .days { display: grid; grid-template-columns: repeat(14, 1fr); gap: 6px; max-width: 420px; }
 .days span { aspect-ratio: 1; border-radius: var(--radius-full); background: var(--surface-high); }

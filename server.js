@@ -9,7 +9,8 @@ import * as db from './db.js';
 import { readMistakes, knownMistakes, groupTopics } from './mistakes.js';
 import { RULES, RULE_LIST, IMPACT, ruleById } from './rules.js';
 import { coachNotes } from './coach.js';
-import { missionById, phrasesUsed, CHECKIN_EVERY_DAYS } from './missions.js';
+import { missionById, phrasesUsed, isSaid, phraseKey, CHECKIN_EVERY_DAYS } from './missions.js';
+import { readPhrases, phrasesFor, resultOf, leanedOn, basicWording, isDue, vocabularyPrompt } from './vocabulary.js';
 
 try {
   process.loadEnvFile(new URL('.env', import.meta.url));
@@ -340,6 +341,21 @@ Write in plain English. No exclamation marks.
 Rules:
 ${RULE_LIST}`;
 
+// Added when the learner spoke for themselves: not what was wrong, but what could be said better.
+// basic: quotes a word search found, so the model does not pass over them.
+const upgradesTask = (basic) => `
+
+Also return "upgrades": better ways to say what the learner said correctly. The learner feels they always use the same basic words, so this matters as much to them as the mistakes. Go through every Learner line and look for two things:
+"flat": an everyday word where a native speaker would be more precise, above all when they describe or judge people, work, places and things: good, bad, big, nice, difficult, very with any adjective, do, make, go, get. The sentence is correct and still belongs here.${basic.length ? ` A word search found these: ${basic.map((b) => `"${b}"`).join(', ')}. Deal with the ones that deserve it, and look for others.` : ''}
+"described": they explained something in several words, said it in Spanish, or asked how to say it, because the exact word was missing. This belongs here and not in "fixes", even if it sounds odd.
+Give the 5 that would most change how they come across, every "described" one first; fewer only if the session is short or already precise. Never the same quote as in "fixes". For each:
+- said: a short piece copied word for word from one Learner line.
+- kind: "flat" or "described".
+- options: 2 or 3 different ways to say it aloud in that same situation, true to what they meant and right for the person they are talking to. Everyday spoken English: nothing showy, and nothing slangy with a manager, a client or a stranger. In each one:
+  "say" is the new wording that takes the place of "said".
+  "phrase" is the part of "say" worth learning: an exact word, a phrasal verb or a set expression that a learner at this level knows but does not think of using, such as "come up with", "on short notice" or "overwhelming". 1 to 4 words in the basic form, without "to" or "be" in front. Not a plain comparison and not two ordinary words together.
+  "when" is what the phrase means, in a few plain words, and who it suits if that matters.`;
+
 // Added for a mission: did the learner get done what the scene was about?
 const missionTask = (mission, again) => `
 
@@ -361,6 +377,24 @@ ${compared ? `- then: a quote from the first check-in that shows the same area, 
 - change: one plain sentence to the learner about the difference between the two. If there is no clear difference, or it got worse, say that. Never flatter.` : '- then and change: leave both empty.'}`;
 
 const TASK_SHAPES = {
+  upgrades: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        said: { type: 'string' }, kind: { type: 'string', enum: ['flat', 'described'] },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { say: { type: 'string' }, phrase: { type: 'string' }, when: { type: 'string' } },
+            required: ['say', 'phrase', 'when'],
+          },
+        },
+      },
+      required: ['said', 'kind', 'options'],
+    },
+  },
   mission: {
     type: 'object',
     properties: { reached: { type: 'boolean' }, why: { type: 'string' } },
@@ -501,6 +535,24 @@ function cleanSummary(value, messages, mistakes = [], known = [], retryOf = null
   };
 }
 
+// Better ways to say what was not wrong. As with fixes, the quote has to be the
+// learner's; and the phrase to learn has to be in the new wording and not in the old one.
+function cleanUpgrades(value, messages, fixes) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const seen = new Set();
+  return list(value)
+    .map((u) => ({
+      said: line(u?.said, 200), kind: u?.kind === 'described' ? 'described' : 'flat',
+      options: list(u?.options)
+        .map((o) => ({ say: line(o?.say, 200), phrase: line(o?.phrase, 60).replace(/^((to|be|a|an|the|very|quite|really|truly|completely|absolutely|extremely) )+(?=.)/i, ''), when: line(o?.when, 160) }))
+        .filter((o) => o.phrase && isSaid(o.phrase, o.say) && !isSaid(o.phrase, u.said)
+          && !seen.has(phraseKey(o.phrase)) && seen.add(phraseKey(o.phrase)))
+        .slice(0, 3),
+    }))
+    .filter((u) => u.options.length && whereSaid(u.said, messages) >= 0 && !fixes.some((f) => bare(f.said) === bare(u.said)))
+    .slice(0, 5);
+}
+
 // ---------- check-ins ----------
 // Less than this and there is nothing to compare.
 const CHECKIN_WORDS = 60;
@@ -532,9 +584,10 @@ const asTranscript = (messages) => messages.map((m) => `${m.role === 'me' ? 'Lea
   .slice(-MAX_SUMMARY_CHARS);
 
 // task: null, or what a mission or a check-in needs on top:
-// { kind: 'mission' | 'checkin', prompt, first }.
-async function writeSummary(messages, known, task) {
+// { kind: 'mission' | 'checkin', prompt, first }. upgrades: also ask for better ways to say things.
+async function writeSummary(messages, known, task, upgrades) {
   const transcript = asTranscript(messages);
+  const extra = [...(upgrades ? ['upgrades'] : []), ...(task ? [task.kind] : [])];
   const earlier = known.map((m, i) => `${i + 1}. said "${m.said}", better "${m.better}"${m.why ? ` (${m.why})` : ''}${m.rule ? ` [${m.rule}]` : ''}`).join('\n');
   const ask = () => ai.models.generateContent({
     model: SUMMARY_MODEL,
@@ -545,13 +598,13 @@ async function writeSummary(messages, known, task) {
       transcript,
     ].join(''),
     config: {
-      systemInstruction: SUMMARY_PROMPT + (task?.prompt || ''),
+      systemInstruction: SUMMARY_PROMPT + (upgrades ? upgradesTask(basicWording(messages)) : '') + (task?.prompt || ''),
       responseMimeType: 'application/json',
-      responseSchema: task ? {
+      responseSchema: {
         ...SUMMARY_SHAPE,
-        properties: { ...SUMMARY_SHAPE.properties, [task.kind]: TASK_SHAPES[task.kind] },
-        required: [...SUMMARY_SHAPE.required, task.kind],
-      } : SUMMARY_SHAPE,
+        properties: { ...SUMMARY_SHAPE.properties, ...Object.fromEntries(extra.map((kind) => [kind, TASK_SHAPES[kind]])) },
+        required: [...SUMMARY_SHAPE.required, ...extra],
+      },
       temperature: 0.2,
       httpOptions: { timeout: 30000 }, // someone is watching "Writing your summary…"
     },
@@ -573,7 +626,7 @@ async function writeSummary(messages, known, task) {
 // ---------- alerts ----------
 const MODE_NAMES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in', vocab: 'Vocabulary',
 };
 const NUMBERS = ['Nothing', 'One thing', 'Two things', 'Three things'];
 const utcDay = () => new Date().toISOString().slice(0, 10);
@@ -604,6 +657,30 @@ function summaryAlert(conversation, summary, seen) {
   };
 }
 
+// What a session shows about the phrases someone is learning, read from the transcript.
+// Returns what the summary says about it and the rows to keep.
+async function phrasesIn(user, { id, mode, messages, startedAt, retryOf }) {
+  if (retryOf) {
+    // The better wording was on screen, so using it is good news but not proof of knowing it.
+    const first = await db.getConversation(user.id, retryOf);
+    const shown = (first?.summary?.upgrades || []).flatMap((u) => u.options.map((o) => o.phrase));
+    return { found: { used: shown.filter((phrase) => messages.some((m) => m.role === 'me' && isSaid(phrase, m.text))) }, practice: [] };
+  }
+  if (mode === 'pron') return { found: {}, practice: [] }; // they repeat what the tutor says
+  const rows = await db.phraseRows(user.id, id);
+  const kept = readPhrases(rows.phrases, rows.practice);
+  if (mode === 'vocab') {
+    const given = phrasesFor(kept, startedAt).map((p) => ({ phraseId: p.id, phrase: p.say, result: resultOf(p.say, messages) }));
+    return {
+      found: { practised: given.map(({ phrase, result }) => ({ phrase, result })) },
+      practice: given.filter((p) => p.result).map(({ phraseId, result }) => ({ phraseId, result })),
+    };
+  }
+  // Anywhere else nobody asked for it, so saying it counts and not saying it means nothing.
+  const used = kept.filter((p) => !p.learned && p.createdAt <= startedAt && resultOf(p.say, messages) === 'alone');
+  return { found: { used: used.map((p) => p.say) }, practice: used.map((p) => ({ phraseId: p.id, result: 'alone' })) };
+}
+
 // Writes a session's summary, keeps it with what it says about the person's
 // mistakes, and counts its tokens. seen: the person is waiting for it on screen.
 async function summarise(user, conversation, seen) {
@@ -620,14 +697,19 @@ async function summarise(user, conversation, seen) {
     const first = oldest && oldest.startedAt < conversation.startedAt ? await db.getConversation(user.id, oldest.id) : null;
     task = { kind: 'checkin', prompt: checkinTask(first), first };
   }
-  const written = await writeSummary(messages, known, task);
+  // Someone repeating sentences or hunting for a phrase is not choosing their own words.
+  const ownWords = conversation.mode !== 'pron' && conversation.mode !== 'vocab';
+  const written = await writeSummary(messages, known, task, ownWords);
   const { summary, evidence } = cleanSummary(written.value, messages, mistakes, known, retryOf);
+  if (ownWords) Object.assign(summary, { upgrades: cleanUpgrades(written.value?.upgrades, messages, summary.fixes), leaned: leanedOn(messages) });
+  const { found, practice } = await phrasesIn(user, conversation);
+  Object.assign(summary, found);
   if (mission) {
     const { reached, why } = written.value?.mission || {};
     summary.mission = { reached: reached === true, why: line(why, 300), phrases: phrasesUsed(mission, messages) };
   }
   if (longEnough) summary.checkin = cleanCheckin(written.value?.checkin, messages, task.first);
-  await db.saveSummary(user.id, id, summary, evidence);
+  await db.saveSummary(user.id, id, summary, evidence, practice);
   await db.addAlert(user.id, summaryAlert(conversation, summary, seen));
   await countUsage(user, { input: written.input, output: written.output });
   return summary;
@@ -675,6 +757,17 @@ function checkinState(checkins) {
 const showMistake = (m) => ({
   said: m.said, better: m.better, why: m.why, now: m.now, topic: m.topic || 'other',
   state: m.learned ? 'learned' : m.timesRight ? 'nearly' : 'open', timesWrong: m.timesWrong,
+});
+
+async function phrasesOf(user) {
+  const { phrases, practice } = await db.phraseRows(user.id);
+  return readPhrases(phrases, practice);
+}
+
+const showPhrase = (p) => ({
+  id: p.id, say: p.say, key: p.key, meaning: p.meaning, said: p.said, from: p.conversationId,
+  state: p.learned ? 'learned' : isDue(p) ? 'due' : 'waiting', timesRight: p.timesRight,
+  returns: p.learned ? null : dayString(p.dueDay * DAY_MS),
 });
 
 async function groupFromLink(code) {
@@ -848,10 +941,18 @@ const routes = {
     if (message) throw new HttpError(429, message);
     if (use.connections >= DAILY_CONNECTION_LIMIT) throw new HttpError(429, dayMessage());
     // What the tutor should know about them: the page adds it to the tutor's instructions.
-    const coach = coachNotes(readMistakes(await db.mistakeEvidence(user.id)));
+    // A vocabulary practice has its own instructions, made from the phrases on their list.
+    const vocab = (await readJson(req)).mode === 'vocab';
+    const coach = vocab ? '' : coachNotes(readMistakes(await db.mistakeEvidence(user.id)));
+    let vocabulary = null;
+    if (vocab) {
+      const given = phrasesFor(await phrasesOf(user));
+      if (!given.length) throw new HttpError(400, 'There is nothing to practise yet. Keep a phrase from one of your summaries first.');
+      vocabulary = { prompt: vocabularyPrompt(given), phrases: given.map((p) => p.say) };
+    }
     const token = await createLiveToken();
     await db.addUsage(user.id, { connections: 1 });
-    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, coach });
+    sendJson(res, 200, { token, model: MODEL, apiVersion: API_VERSION, coach, vocabulary });
   },
 
   'POST /api/usage': async (req, res) => {
@@ -911,6 +1012,35 @@ const routes = {
       console.error('Summary failed:', err?.message || err);
       throw new HttpError(502, 'The summary could not be written just now. Try again in a moment.');
     }
+  },
+
+  // The person's own phrases, and when each one comes back.
+  'GET /api/phrases': async (req, res) => {
+    const user = await requireUser(req);
+    const kept = await phrasesOf(user);
+    sendJson(res, 200, { today: phrasesFor(kept).length, phrases: kept.reverse().map(showPhrase) });
+  },
+
+  // Puts a phrase on the list. It has to be one that the session's summary offers.
+  'POST /api/phrases/keep': async (req, res) => {
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    const conversation = await db.getConversation(user.id, conversationId(body.id));
+    const { upgrades = [], words = [] } = conversation?.summary || {};
+    const key = phraseKey(plain(body.phrase));
+    const from = upgrades.find((u) => u.options.some((o) => phraseKey(o.phrase) === key));
+    const option = from?.options.find((o) => phraseKey(o.phrase) === key);
+    const say = option?.phrase || words.find((w) => phraseKey(w) === key);
+    if (!key || !say) throw new HttpError(404, 'That phrase is not in this summary.');
+    const id = await db.keepPhrase(user.id, { key, say, meaning: option?.when || null, said: from?.said || null, conversationId: conversation.id });
+    if (!id) throw new HttpError(400, 'Your list is full. Remove some phrases you no longer need first.');
+    sendJson(res, 200, { id });
+  },
+
+  'POST /api/phrases/remove': async (req, res) => {
+    const user = await requireUser(req);
+    await db.removePhrase(user.id, (await readJson(req)).id);
+    sendJson(res, 200, { ok: true });
   },
 
   // What to offer on Home: missions a teacher asked for, a check-in when it is time.

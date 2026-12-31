@@ -18,11 +18,11 @@
      and the conversation itself. The script picks the first one. */
   body { height: 100dvh; }
   .view { display: none; flex-direction: column; height: 100%; width: 100%; max-width: 640px; margin: 0 auto; }
-  body[data-view="home"] #home, body[data-view="missions"] #missions, body[data-view="brief"] #brief, body[data-view="primer"] #primer, body[data-view="session"] #session { display: flex; }
+  body[data-view="home"] #home, body[data-view="missions"] #missions, body[data-view="vocabulary"] #vocabulary, body[data-view="brief"] #brief, body[data-view="primer"] #primer, body[data-view="session"] #session { display: flex; }
 
   /* ---------- home ---------- */
-  #home, #missions, #brief { padding: var(--space-4); gap: var(--space-4); overflow-y: auto; }
-  #home > *, #missions > *, #brief > * { flex: none; }
+  #home, #missions, #vocabulary, #brief { padding: var(--space-4); gap: var(--space-4); overflow-y: auto; }
+  #home > *, #missions > *, #vocabulary > *, #brief > * { flex: none; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
   .top h1 { margin: 0; white-space: nowrap; }
   .top nav { display: flex; align-items: center; gap: var(--space-1); }
@@ -55,11 +55,13 @@
   /* ---------- missions ---------- */
   #missions h2 { font-size: 18px; line-height: 24px; margin: var(--space-4) 0 var(--space-2); }
   .state { font: 600 13px/18px var(--font-sans); color: var(--primary); white-space: nowrap; align-self: center; }
-  #brief p { margin: 0; }
-  #brief h2 { font: 600 28px/34px var(--font-display); letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+  #brief p, #vocabulary p { margin: 0; }
+  #brief h2, #vocabulary h2 { font: 600 28px/34px var(--font-display); letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
   #brief h3 { font: 600 14px/20px var(--font-sans); color: var(--ink-muted); margin: var(--space-2) 0 calc(var(--space-2) * -1); }
   #brief .bar { margin-top: auto; }
-  #brief-body { display: grid; gap: var(--space-4); }
+  #vocabulary .btn.primary { flex: 1; min-height: 56px; }
+  .phrase { align-items: center; }
+  #brief-body, #vocabulary-body { display: grid; gap: var(--space-4); }
   #brief-body .fix + .fix { margin-top: calc(var(--space-2) * -1); }
 
   /* ---------- microphone, first time ---------- */
@@ -157,6 +159,7 @@
   <h2 class="ask">What do you want to practise today?</h2>
   <div class="modes" id="modes">
     <a class="mode wide" href="/?missions"><span class="shape" aria-hidden="true"><span style="width: 36px; height: 36px; border-radius: 999px; border: 9px solid var(--primary); background: var(--coral)"></span></span><span><b>Missions</b><small>A scene with a goal, then a second try.</small></span></a>
+    <a class="mode" href="/?vocabulary"><span class="shape" aria-hidden="true"><span style="width: 34px; height: 22px; border-radius: 8px; background: var(--sun); box-shadow: 6px -6px 0 var(--primary)"></span></span><span><b>Vocabulary</b><small>Find the phrases you kept.</small></span></a>
     <button class="mode" type="button" data-mode="chat"><span class="shape" aria-hidden="true"><span style="width: 32px; height: 32px; border-radius: 999px; background: var(--primary)"></span></span><span><b>Free conversation</b><small>Talk about anything. Light corrections.</small></span></button>
     <button class="mode" type="button" data-mode="strict"><span class="shape" aria-hidden="true"><span style="width: 40px; height: 20px; border-radius: 999px; background: var(--sun)"></span></span><span><b>Strict corrections</b><small>Every mistake caught, then repeated.</small></span></button>
     <button class="mode" type="button" data-mode="pron"><span class="shape" aria-hidden="true"><span style="width: 36px; height: 18px; border-radius: 36px 36px 0 0; background: var(--coral)"></span></span><span><b>Pronunciation</b><small>Sounds, stress and rhythm.</small></span></button>
@@ -174,6 +177,11 @@
   <div class="top"><h1>Missions</h1><a class="btn small" href="/">Back</a></div>
   <p class="muted" style="margin: 0">Each one is a scene with something to get done. The tutor plays the other person and corrects nothing until the end. Then you read what to fix and play it again with a twist.</p>
   <div id="mission-list"></div>
+</section>
+
+<section class="view" id="vocabulary">
+  <div class="top"><h1>Vocabulary</h1><a class="btn small" href="/">Back</a></div>
+  <div id="vocabulary-body"></div>
 </section>
 
 <section class="view" id="brief">
@@ -219,7 +227,7 @@
 </section>
 
 <script type="module">
-import { MISSIONS, missionById, missionPrompt, checkinPrompt, checkinQuestions, phrasesUsed } from '/missions.js';
+import { MISSIONS, missionById, missionPrompt, checkinPrompt, checkinQuestions, phrasesUsed, isSaid } from '/missions.js';
 
 const BASE_PROMPT = `You are a warm, sharp English speaking coach in a live voice conversation.
 
@@ -265,14 +273,14 @@ const MODES = {
 const $ = (id) => document.getElementById(id);
 const MODE_NAMES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in', vocab: 'Vocabulary',
 };
 const ACCENTS = { 'en-US': 'American', 'en-GB': 'British' };
 // Accent and microphone are chosen on the account page and kept in this browser.
 const accentValue = () => (Object.hasOwn(ACCENTS, localStorage.getItem('accent')) ? localStorage.getItem('accent') : 'en-US');
 let chosenMode = 'chat';
-// With a mission: { mission, retryOf, fixes }, where the last two are only for its
-// second try. With a check-in: { questions }.
+// With a mission: { mission, retryOf, fixes, better }, where the last three are only for
+// its second try. With a check-in: { questions }. With vocabulary: { vocabulary: true }.
 let task = null;
 const modeValue = () => chosenMode;
 const setLabel = (button, text) => { button.querySelector('.lbl').textContent = text; };
@@ -453,6 +461,7 @@ function recap() {
 function instructions() {
   if (convo.task?.mission) return missionPrompt(convo.task.mission, Boolean(convo.task.retryOf));
   if (convo.task?.questions) return checkinPrompt(convo.task.questions);
+  if (convo.vocabulary) return convo.vocabulary.prompt; // vocabulary.js, with the phrases to find
   // What the server knows about them (coach.js). Not in Pronunciation: there the
   // learner repeats sentences the tutor gives.
   const notes = convo.coach && convo.mode !== 'pron' ? `\n\n${convo.coach}` : '';
@@ -751,7 +760,9 @@ function dropSocket() {
 async function getToken() {
   let res;
   try {
-    res = await fetch('/token', { method: 'POST', headers: asAccount() });
+    res = await fetch('/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...asAccount() }, body: JSON.stringify({ mode: convo.mode }),
+    });
   } catch {
     throw new Problem(NET_ERROR, 'Could not reconnect. Check your connection and press Resume again.');
   }
@@ -777,6 +788,8 @@ async function connect(how = resumeHandle ? 'resume' : 'recap') {
   const info = await getToken();
   if (!info || g !== gen) return;
   convo.coach ??= info.coach; // the same for the whole session, however often it reconnects
+  convo.vocabulary ??= info.vocabulary;
+  if (convo.vocabulary) showPhrases();
 
   const soFar = how === 'recap' ? recap() : '';
   const greet = how === 'fresh' || (how === 'recap' && !soFar);
@@ -942,7 +955,7 @@ function start() {
   clearLog();
   $('s-mode').textContent = task?.mission?.title || MODE_NAMES[chosenMode];
   document.body.dataset.mode = chosenMode;
-  setLabel(feedbackBtn, task?.mission ? 'Give me a hint' : 'Get feedback');
+  setLabel(feedbackBtn, task?.mission || task?.vocabulary ? 'Give me a hint' : 'Get feedback');
   showTask();
   $('home-note').hidden = true;
   setView('session');
@@ -967,30 +980,44 @@ async function choose(mode, about = null) {
 
 for (const button of document.querySelectorAll('#modes [data-mode]')) button.onclick = () => choose(button.dataset.mode);
 $('primer-allow').onclick = () => start();
-$('primer-skip').onclick = () => setView(task ? 'brief' : 'home');
+$('primer-skip').onclick = () => setView(task?.vocabulary ? 'vocabulary' : task ? 'brief' : 'home');
 
 // ---------- missions and check-ins ----------
-const phraseList = (mission, used = []) => el('ul', { className: 'phrases' },
-  ...mission.phrases.map((p) => el('li', { className: used.includes(p) ? 'used' : '', textContent: `${p}…` })));
+// better: the learner's own phrases from the first try, before the mission's.
+const phraseList = (mission, better = [], used = []) => el('ul', { className: 'phrases' },
+  ...[...better, ...mission.phrases].map((p) => el('li', { className: used.includes(p) ? 'used' : '', textContent: better.includes(p) ? p : `${p}…` })));
+const saidByMe = (phrase) => convo.messages.some((m) => m.role === 'me' && isSaid(phrase, m.text));
 const fixCard = (f) => el('div', { className: 'fix' }, el('s', { textContent: f.said }), el('b', { textContent: f.better }));
+
+const betterCard = (u) => el('div', { className: 'fix done' }, el('small', { textContent: u.said }), el('b', { textContent: u.better }));
 
 // Above the conversation: the goal, the phrases (ticked as they are said) and, the
 // second time, what to watch for.
 function showTask() {
-  const { mission, questions, fixes } = task || {};
+  const { mission, questions, vocabulary, fixes, better } = task || {};
   $('task').hidden = !task;
   if (mission) {
     $('task').replaceChildren(
-      el('p', { className: 'goal-text', textContent: mission.goal }), phraseList(mission),
+      el('p', { className: 'goal-text', textContent: mission.goal }), phraseList(mission, better),
       ...(fixes?.length ? [el('small', { textContent: `Watch for: ${fixes.map((f) => f.better).join(' · ')}` })] : []));
   } else if (questions) {
     $('task').replaceChildren(el('small', { textContent: 'Three questions, no corrections. Say as much as you can.' }));
+  } else if (vocabulary) {
+    $('task').replaceChildren(el('small', { textContent: 'Find the phrase that fits. The ones you say appear here.' }), el('ul', { className: 'phrases' }));
   }
 }
 
 function showPhrases() {
-  const mission = convo.task?.mission;
-  if (mission) $('task').querySelector('.phrases')?.replaceWith(phraseList(mission, phrasesUsed(mission, convo.messages)));
+  const { mission, better = [] } = convo.task || {};
+  const list = $('task').querySelector('.phrases');
+  if (mission) list?.replaceWith(phraseList(mission, better, [...better.filter(saidByMe), ...phrasesUsed(mission, convo.messages)]));
+  if (convo.vocabulary) {
+    // The ones still to find are only counted: seeing them would give them away.
+    const { phrases } = convo.vocabulary;
+    const found = phrases.filter(saidByMe);
+    $('task').querySelector('small').textContent = `Find the phrase that fits. ${found.length} of ${phrases.length} said so far.`;
+    list?.replaceChildren(...found.map((p) => el('li', { className: 'used', textContent: p })));
+  }
 }
 
 async function getJson(path) {
@@ -1056,21 +1083,78 @@ function showBrief(kind, back, start, ...parts) {
 
 // first: the session of the first try, when this is the second one.
 async function openMission(mission, first) {
-  let retryOf = null, fixes = [];
+  let retryOf = null, fixes = [], better = [], upgrades = [];
   if (first) {
     const c = await getJson(`/api/conversation?id=${encodeURIComponent(first)}`);
     if (c?.mission === mission.id) {
       retryOf = c.id;
       fixes = (c.summary?.fixes || []).slice(0, 2);
+      // What to say better: the phrases they kept from it, or else the first suggestions.
+      const list = await getJson('/api/phrases');
+      const kept = new Set((list?.phrases || []).map((p) => p.say));
+      const options = (c.summary?.upgrades || []).flatMap((u) => u.options.map((o, i) => ({ said: u.said, better: o.say, phrase: o.phrase, first: i === 0 })));
+      const chosen = options.filter((o) => kept.has(o.phrase));
+      upgrades = (chosen.length ? chosen : options.filter((o) => o.first)).slice(0, 3);
+      better = upgrades.map((o) => o.phrase);
     }
   }
-  showBrief(retryOf ? 'Second try' : 'Mission', '/?missions', () => choose('mission', { mission, retryOf, fixes }),
+  showBrief(retryOf ? 'Second try' : 'Mission', '/?missions', () => choose('mission', { mission, retryOf, fixes, better }),
     el('h2', { textContent: mission.title }),
     el('p', { textContent: mission.brief }),
     ...(retryOf ? [el('h3', { textContent: 'What is different' }), el('p', { textContent: mission.twist.brief })] : []),
     el('h3', { textContent: 'Your goal' }), el('p', { className: 'goal-text', textContent: mission.goal }),
     ...(fixes.length ? [el('h3', { textContent: 'Say it right this time' }), ...fixes.map(fixCard)] : []),
-    el('h3', { textContent: 'Try to use' }), phraseList(mission));
+    ...(upgrades.length ? [el('h3', { textContent: 'Say it better this time' }), ...upgrades.map(betterCard)] : []),
+    el('h3', { textContent: 'Try to use' }), phraseList(mission, better));
+}
+
+// ---------- vocabulary ----------
+// A day as stored (2026-01-31), which has no time zone of its own.
+const plainDay = (text) => new Date(`${text}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const phraseState = (p) => (p.state === 'learned' ? 'Learned' : p.state === 'waiting' ? `Back on ${plainDay(p.returns)}`
+  : p.timesRight ? 'Nearly there' : 'To practise');
+
+function phraseRow(p) {
+  const remove = el('button', { className: 'small', type: 'button', textContent: 'Remove', ariaLabel: `Remove ${p.say}` });
+  remove.onclick = async () => {
+    remove.disabled = true;
+    const res = await fetch('/api/phrases/remove', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...asAccount() }, body: JSON.stringify({ id: p.id }),
+    }).catch(() => null);
+    if (res?.ok) return openVocabulary(true);
+    remove.disabled = false;
+    remove.textContent = 'Try again';
+  };
+  return el('li', { className: 'conv phrase' },
+    el('span', { className: 'conv-when', textContent: p.say }), remove,
+    el('span', { className: 'conv-preview', textContent: [phraseState(p), p.meaning, p.said && `you said \u201c${p.said}\u201d`].filter(Boolean).join(' · ') }));
+}
+
+// listOpen: keep the list in view after removing one.
+async function openVocabulary(listOpen = false) {
+  const body = $('vocabulary-body');
+  setView('vocabulary');
+  const data = await getJson('/api/phrases');
+  if (!data) return goHome(NET_ERROR, true);
+  const { phrases, today } = data;
+  if (!phrases.length) {
+    return body.replaceChildren(
+      el('h2', { textContent: 'Your list starts empty' }),
+      el('p', { textContent: 'After a session, its summary shows better ways to say what you said. Keep the ones you would really use, and they are practised here.' }),
+      el('div', { className: 'bar' }, el('a', { className: 'btn primary', href: '/history', textContent: 'Open your summaries' })));
+  }
+  const due = phrases.filter((p) => p.state === 'due').length;
+  const next = phrases.filter((p) => p.returns).map((p) => p.returns).sort()[0];
+  const start = el('button', { className: 'primary', type: 'button', textContent: 'Start' });
+  start.onclick = () => choose('vocab', { vocabulary: true });
+  body.replaceChildren(
+    el('h2', { textContent: due ? `${due} ${due === 1 ? 'phrase' : 'phrases'} to practise` : today ? 'Nothing is due today' : 'You have learned them all' }),
+    el('p', { textContent: due || today
+      ? `The tutor puts you in a situation, and you find the phrase that fits.${due ? (due > today ? ` ${today} in each session.` : '') : ` The next one comes back on ${plainDay(next)}. You can still practise.`}`
+      : 'Keep more phrases from your next summaries.' }),
+    ...(today ? [el('div', { className: 'bar' }, start)] : []),
+    // Closed at first: reading the phrases right before looking for them would spoil it.
+    el('details', { open: listOpen }, el('summary', { textContent: `Your phrases (${phrases.length})` }), el('ul', { className: 'conv-list' }, ...phrases.map(phraseRow))));
 }
 
 async function openCheckin() {
@@ -1091,6 +1175,7 @@ async function openFromAddress() {
   const mission = missionById(query.get('mission'));
   if (mission) return openMission(mission, query.get('retry'));
   if (query.has('checkin')) return openCheckin();
+  if (query.has('vocabulary')) return openVocabulary();
   if (query.has('missions') || query.has('mission')) {
     showMissions();
     setView('missions');
@@ -1158,7 +1243,7 @@ $('end').onclick = $('end-paused').onclick = () => stop();
 feedbackBtn.onclick = () => {
   if (!ready) return;
   ws.send(JSON.stringify({
-    realtimeInput: { text: convo.task?.mission
+    realtimeInput: { text: convo.task?.mission || convo.vocabulary
       ? 'I am stuck. Can you give me a hint?'
       : 'Please give me my feedback for this session so far, then we can keep going.' },
   }));

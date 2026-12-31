@@ -7,15 +7,15 @@
 // learned. Getting it wrong at any point starts it again, even once learned.
 import { ruleById } from './rules.js';
 
-const GAPS = [2, 7]; // days away after the first and the second time right
-const TIMES_RIGHT = GAPS.length + 1;
+export const GAPS = [2, 7]; // days away after the first and the second time right
+export const TIMES_RIGHT = GAPS.length + 1;
 
 const PER_SESSION = 3;  // more than this and the conversation turns into a test
 const PER_WEAKNESS = 2; // of those, so one weakness never hides the rest
 const FADES_DAYS = 30;  // a mistake not made again for this long matters half as much
 const MOST_KNOWN = 25;  // how many the summary model is asked to look for; it answers for each one
 
-const dayOf = (ms) => Math.floor(ms / 86400000); // UTC, like the daily limit
+export const dayOf = (ms) => Math.floor(ms / 86400000); // UTC, like the daily limit
 
 // evidence: rows of the mistakes table for one person, in any order.
 // Returns one entry per mistake, worded as it was last got wrong.
