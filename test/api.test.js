@@ -631,6 +631,83 @@ test('a mission is judged by its goal, and its second try does not count as know
   assert.deepEqual([kept.mission, kept.retryOf, kept.summary.mission], [null, null, undefined]);
 });
 
+test('better ways to say something can be kept, are practised, and come back on their own calendar', async () => {
+  const anna = await newPerson(admin.cookie, 'phrases-anna');
+  const ben = await newPerson(admin.cookie, 'phrases-ben');
+  const post = (who, path, body) => api('POST', path, { cookie: who.cookie, body });
+  const list = async (who) => (await read(who, '/api/phrases')).phrases.map((p) => [p.say, p.state]);
+  const option = (say, phrase) => ({ say, phrase, when: `when ${phrase}` });
+
+  assert.equal((await post(anna, '/token', { mode: 'vocab' })).status, 400, 'nothing to practise yet');
+  assert.equal((await api('GET', '/api/phrases')).status, 401);
+
+  const first = await finish(anna, { mode: 'mission', mission: 'move-deadline', messages: [
+    say('How is the team?', 'tutor'), say('They are very good. We need to move the deadline. Maria says yes or no at the end.'),
+  ] }, {
+    words: ['to run late'], mission: { reached: false, why: '' },
+    fixes: [{ said: 'We need to move the deadline', better: 'x', why: '', rule: 'other', impact: 'small', known: 0 }],
+    upgrades: [
+      { said: 'They are very good', kind: 'flat', options: [option('They are top-notch', 'top-notch'), option('They are great', 'stellar'), option('They are very good people', 'very good')] },
+      { said: 'says yes or no at the end', kind: 'described', options: [option('signs off on it', 'to sign off on'), option('is top notch', 'top notch')] },
+      { said: 'How is the team', kind: 'flat', options: [option('How is the crew', 'crew')] },
+      { said: 'We need to move the deadline', kind: 'flat', options: [option('push it back', 'push back')] },
+    ],
+  });
+  assert.match(gemini.told, /A word search found these: "very good"/);
+  assert.ok(gemini.shape.required.includes('upgrades'));
+  assert.deepEqual(first.upgrades.map((u) => [u.said, u.options.map((o) => o.phrase)]), [
+    ['They are very good', ['top-notch']], ['says yes or no at the end', ['sign off on']],
+  ], 'only their own words, not a mistake again, no phrase that is not in its wording, was already said, or is offered twice');
+
+  // Keeping: only what the summary offers, once, and only from a session of your own.
+  const keep = (who, phrase, id = first.id) => post(who, '/api/phrases/keep', { id, phrase });
+  assert.equal((await keep(anna, 'something else')).status, 404);
+  assert.equal((await keep(ben, 'top-notch')).status, 404);
+  const kept = await keep(anna, 'top-notch');
+  assert.equal(kept.status, 200);
+  assert.equal((await keep(anna, 'top notch')).json.id, kept.json.id);
+  await keep(anna, 'sign off on');
+  await keep(anna, 'to run late');
+  assert.deepEqual((await list(anna)).sort(), [['sign off on', 'due'], ['to run late', 'due'], ['top-notch', 'due']]);
+  assert.deepEqual(await list(ben), []);
+
+  // The mission again: the wording was on screen, so it is good news but proves nothing.
+  const second = await finish(anna, { mode: 'mission', mission: 'move-deadline', retryOf: first.id, messages: [say('They are top notch.')] }, { mission: { reached: true, why: '' } });
+  assert.deepEqual(second.used, ['top-notch']);
+  assert.deepEqual((await list(anna)).filter(([, state]) => state !== 'due'), []);
+
+  // A practice: the tutor is given the list, and the transcript says who found what.
+  const { vocabulary, coach } = (await post(anna, '/token', { mode: 'vocab' })).json;
+  assert.deepEqual([...vocabulary.phrases].sort(), ['sign off on', 'to run late', 'top-notch']);
+  assert.equal(coach, '');
+  assert.match(vocabulary.prompt, /"top-notch": when top-notch\. They once said "They are very good" instead\./);
+  assert.equal((await post(anna, '/token', { mode: 'chat' })).json.vocabulary, null);
+  const practice = await finish(anna, { mode: 'vocab', messages: [
+    say('Who gives the final approval?', 'tutor'), say('Maria signs off on it.'), say('And the team? They are top-notch.', 'tutor'), say('Yes, top-notch.'),
+  ] });
+  assert.ok(!gemini.shape.required.includes('upgrades') && !/Say it better|"upgrades"/.test(gemini.told), 'not asked for, so not paid for');
+  assert.deepEqual(Object.fromEntries(practice.practised.map((p) => [p.phrase, p.result])), { 'sign off on': 'alone', 'top-notch': 'helped', 'to run late': null });
+  assert.deepEqual((await list(anna)).sort(), [['sign off on', 'waiting'], ['to run late', 'due'], ['top-notch', 'due']]);
+
+  // In any other session, saying one unprompted counts; hearing it from the tutor does not count against them.
+  const chat = await finish(anna, { mode: 'chat', messages: [say('Is it top-notch?', 'tutor'), say('Yes, but I am running late.')] });
+  assert.deepEqual(chat.used, ['to run late']);
+  assert.deepEqual((await list(anna)).sort(), [['sign off on', 'waiting'], ['to run late', 'waiting'], ['top-notch', 'due']]);
+
+  // Deleting a session takes back what it showed and the quotes from it, not the phrases they chose.
+  await post(anna, '/api/conversations/delete', { id: practice.id });
+  await post(anna, '/api/conversations/delete', { id: first.id });
+  assert.deepEqual((await list(anna)).sort(), [['sign off on', 'due'], ['to run late', 'waiting'], ['top-notch', 'due']]);
+  assert.deepEqual((await read(anna, '/api/phrases')).phrases.map((p) => p.said), [null, null, null]);
+
+  // Taking one off the list: your own only.
+  await post(ben, '/api/phrases/remove', { id: kept.json.id });
+  assert.equal((await list(anna)).length, 3);
+  await post(anna, '/api/phrases/remove', { id: kept.json.id });
+  await post(anna, '/api/phrases/remove', { id: 'nonsense' });
+  assert.equal((await list(anna)).length, 2);
+});
+
 test('check-ins are compared with the first one, only with words that were really said', async () => {
   const anna = await newPerson(admin.cookie, 'checkin-anna');
   assert.deepEqual((await read(anna, '/api/plan')).checkin, { done: 0, lastAt: null, nextAt: null, due: true });

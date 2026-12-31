@@ -9,9 +9,9 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check db.js && node --check schema.js && node --check mistakes.js && node --check rules.js && node --check coach.js && node --check theme.js && node --check missions.js && node --check page.js",
+    "check": "node --check server.js && node --check db.js && node --check schema.js && node --check mistakes.js && node --check rules.js && node --check coach.js && node --check vocabulary.js && node --check theme.js && node --check missions.js && node --check page.js",
     "db:generate": "drizzle-kit generate",
-    "test": "node --test test/mistakes.test.js test/missions.test.js test/api.test.js"
+    "test": "node --test test/mistakes.test.js test/missions.test.js test/vocabulary.test.js test/api.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

@@ -227,3 +227,41 @@ export function phrasesUsed(mission, messages) {
   const said = messages.filter((m) => m.role === 'me').map((m) => spoken(m.text));
   return mission.phrases.filter((phrase) => said.some((text) => text.includes(spoken(phrase))));
 }
+
+const IRREGULAR = Object.fromEntries(`be am is are was were been|bear bore borne|become became|begin began begun|break broke broken|bring brought|build built
+buy bought|catch caught|choose chose chosen|come came|deal dealt|do does did done|draw drew drawn|drive drove driven|fall fell fallen|feel felt|fight fought|find found
+fly flew flown|get got gotten|give gave given|go goes went gone|grow grew grown|have has had|hold held|keep kept|know knew known|lead led|leave left|lose lost|make made
+mean meant|meet met|pay paid|ride rode ridden|rise rose risen|run ran|say said|see saw seen|sell sold|send sent|shake shook shaken|speak spoke spoken|spend spent
+stand stood|steal stole stolen|stick stuck|swim swam swum|take took taken|teach taught|tell told|think thought|throw threw thrown|wear wore worn|use using used|win won|write wrote written`
+  .split(/[|\n]/).flatMap((row) => { const [base, ...forms] = row.split(' '); return forms.map((form) => [form, base]); }));
+
+// One form for all of "sign", "signs", "signed" and "signing". Not real grammar, only
+// enough for the same word to match itself.
+const stem = (word) => (Object.hasOwn(IRREGULAR, word) ? IRREGULAR[word] : word)
+  .replace(/(?<=..)(ies|ied|ier|iest)$/, 'y').replace(/(?<=[^s])s$/, '').replace(/ed$/, 'e').replace(/(?<=...)(ing|e)$/, '')
+  .replace(/(?<=..)([^aeiou])\1$/, '$1');
+
+// Words that change with the sentence, so a phrase is the same without them.
+const LOOSE = new Set(['a', 'an', 'the', 'to', 'be', 'it', 'them', 'this', 'that', 'something', 'someone', 'somebody', 'my', 'your', 'our', 'their', 'his', 'her'].map(stem));
+const stems = (text) => spoken(text).trim().split(' ').filter(Boolean).map(stem);
+
+// The words that make a phrase what it is; two phrases with the same ones are the same phrase.
+const firmStems = (phrase) => {
+  const all = stems(phrase);
+  const firm = all.filter((w) => !LOOSE.has(w));
+  return firm.length ? firm : all;
+};
+export const phraseKey = (phrase) => firmStems(phrase).join(' ');
+
+// Whether a phrase is said in a text, in any form: "sign off on" is said in "she
+// signed it off on Friday" and "push back" in "we pushed the deadline back".
+export function isSaid(phrase, text) {
+  const [first, ...rest] = firmStems(phrase);
+  if (!first) return false;
+  const words = stems(text);
+  return words.some((word, i) => {
+    if (word !== first) return false;
+    const near = words.slice(i + 1, i + 1 + rest.length + 3);
+    return rest.every((w) => near.includes(w));
+  });
+}

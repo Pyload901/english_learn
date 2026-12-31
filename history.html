@@ -25,12 +25,12 @@
 
 <script src="/page.js"></script>
 <script type="module">
-import { missionById } from '/missions.js';
+import { missionById, phraseKey } from '/missions.js';
 
 const fmt = (n) => n.toLocaleString('en-US');
 const MODES = {
   chat: 'Free conversation', strict: 'Strict corrections', pron: 'Pronunciation',
-  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in',
+  work: 'Work & meetings', interview: 'Job interview', mission: 'Mission', checkin: 'Check-in', vocab: 'Vocabulary',
 };
 
 const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -56,7 +56,8 @@ async function showList() {
 // A mission is played twice: again right after its corrections, and then it is time for another.
 function nextStep(c) {
   const mission = missionById(c.mission);
-  const [href, textContent] = !mission ? ['/', 'Practise again']
+  const [href, textContent] = c.mode === 'vocab' ? ['/?vocabulary', 'Practise more phrases']
+    : !mission ? ['/', 'Practise again']
     : !c.messages.some((m) => m.role === 'me') ? [`/?mission=${mission.id}`, 'Try it again']
       : c.retryOf ? ['/?missions', 'Choose another mission']
         : [`/?mission=${mission.id}&retry=${encodeURIComponent(c.id)}`, 'Play it again with a twist'];
@@ -120,6 +121,41 @@ const fixCard = (f) => el('div', { className: 'fix' },
   ...(f.again ? [el('small', { textContent: 'This one came back' })] : []),
   el('s', { textContent: f.said }), el('b', { textContent: f.better }), el('small', { textContent: f.why || '' }));
 
+// ---------- better ways to say it, and keeping them ----------
+let kept = new Map(); // phraseKey -> the id it has on the person's list
+
+// The button that puts a phrase on the person's vocabulary list, or takes it off.
+function keepButton(c, phrase, props = {}) {
+  const key = phraseKey(phrase);
+  const button = el('button', { type: 'button', className: 'small keep', ...props });
+  const paint = () => {
+    const on = kept.has(key);
+    button.ariaPressed = String(on);
+    button.ariaLabel = `${on ? 'Remove' : 'Keep'} ${phrase}`;
+    button.textContent = props.phrase ? phrase : on ? 'Kept' : 'Keep';
+  };
+  button.onclick = () => act(button, async () => {
+    if (kept.has(key)) {
+      await api('/api/phrases/remove', { id: kept.get(key) });
+      kept.delete(key);
+    } else {
+      kept.set(key, (await api('/api/phrases/keep', { id: c.id, phrase })).id);
+    }
+    paint();
+  });
+  paint();
+  return button;
+}
+
+function upgradeCard(c, u) {
+  return el('div', { className: 'area upgrade' },
+    el('p', {}, el('small', { textContent: 'You said' }), u.said),
+    ...u.options.map((o) => el('div', { className: 'option' },
+      el('div', {}, el('b', { textContent: o.say }), el('small', { textContent: `${o.phrase}: ${o.when}` })), keepButton(c, o.phrase))));
+}
+
+const RESULTS = { alone: 'You said it yourself', helped: 'With help' };
+
 // The summary is written the first time someone asks for it, then kept.
 async function showSummary(box, c) {
   let s = c.summary && c.summary.messageCount === c.messages.length ? c.summary : null;
@@ -134,12 +170,25 @@ async function showSummary(box, c) {
       return box.replaceChildren(el('p', { className: 'muted', textContent: plain(err) }), again);
     }
   }
+  // Not worth failing the page for: without it, nothing shows as kept, and keeping still works.
+  const list = await api('/api/phrases').catch(() => null);
+  kept = new Map((list?.phrases || []).map((p) => [p.key, p.id]));
   const fixes = Array.isArray(s?.fixes) ? s.fixes : [];
   const right = Array.isArray(s?.right) ? s.right : [];
   const words = Array.isArray(s?.words) ? s.words : [];
   const parts = [];
   const mission = missionById(c.mission);
   if (mission && s?.mission) parts.push(...missionParts(mission, s.mission));
+  if (s?.practised?.length) {
+    const alone = s.practised.filter((p) => p.result === 'alone').length;
+    parts.push(title(`You found ${alone} of ${s.practised.length} yourself`),
+      el('ul', { className: 'right' }, ...s.practised.map((p) => el('li', {}, p.phrase, el('small', { textContent: RESULTS[p.result] || 'Did not come up' })))),
+      muted('The ones you found stay away for a few days. The others come back next time.'));
+  }
+  if (s?.used?.length) {
+    parts.push(title(c.retryOf ? 'You said it better this time' : 'You used phrases from your list'),
+      el('ul', { className: 'phrases' }, ...s.used.map((p) => el('li', { className: 'used', textContent: p }))));
+  }
   if (s?.checkin) parts.push(title('Your check-in'), ...checkinParts(s.checkin));
   else if (c.mode === 'checkin') {
     parts.push(title('Your check-in'), muted('This one was too short to say much. Do it again when you have four minutes.'));
@@ -158,13 +207,25 @@ async function showSummary(box, c) {
       ? 'No mistakes worth writing down in this session.'
       : 'You did not say anything in this session, so there is nothing to review.' }));
   }
+  const upgrades = Array.isArray(s?.upgrades) ? s.upgrades : [];
+  const leaned = Array.isArray(s?.leaned) ? s.leaned : [];
+  if (upgrades.length) {
+    parts.push(title('Say it better'),
+      muted('You were not wrong here. These are more precise. Keep the ones you would really use, and practise them in Vocabulary.'));
+  }
+  if (leaned.length) {
+    if (!upgrades.length) parts.push(title('Words you lean on'));
+    parts.push(el('p', { textContent: `You said ${leaned.map((w) => `\u201c${w.word}\u201d ${w.times} times`).join(' and ')}.` }));
+  }
+  parts.push(...upgrades.map((u) => upgradeCard(c, u)));
   if (right.length) {
     parts.push(title('You got these right'),
       el('p', { className: 'muted', textContent: 'You used to get them wrong. This time you did not.' }),
       el('ul', { className: 'right' }, ...right.map((text) => el('li', { textContent: text }))));
   }
   if (words.length) {
-    parts.push(title('Words you picked up'), el('div', { className: 'words' }, ...words.map((w) => el('span', { textContent: w }))));
+    parts.push(title('Words you picked up'), muted('Tap one to keep it.'),
+      el('div', { className: 'words' }, ...words.map((w) => keepButton(c, w, { phrase: true }))));
   }
   if (s?.next) parts.push(title('Next time'), el('p', { textContent: s.next }));
   box.replaceChildren(...parts);
