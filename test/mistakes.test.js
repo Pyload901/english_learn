@@ -86,6 +86,7 @@ test('the notes for the tutor stay short however much there is to know', () => {
   assert.equal(coachNotes([]), '');
   const one = coachNotes(readMistakes([wrong('a', 0)]), day(0));
   assert.doesNotMatch(one, /main weakness|undefined|null/, 'one slip is not a weakness');
+  assert.match(one, /What the learner asks for comes before this plan/, 'or the tutor leaves the grammar they asked for');
   const rows = Array.from({ length: 2000 }, (_, i) => ({ ...broke(RULES[i % RULES.length].id, `m${i}`, i % 90), said: 'x'.repeat(200), better: 'x'.repeat(200), why: 'x'.repeat(200), context: 'x'.repeat(200) }));
   assert.ok(coachNotes(readMistakes(rows), day(90)).length < 5500);
 });

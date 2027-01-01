@@ -31,11 +31,13 @@ export function coachNotes(mistakes, now = Date.now()) {
     ? `Their main weakness now: ${rule.name}${rule.example ? `, as in "${rule.example}"` : ''}. When you have to choose what to correct, choose this first.\n\n` : '';
   return `What you know about this learner from earlier sessions. These notes are only for you: never read them out or mention them.
 
-${focus}Your plan for this session is to find out whether they still make these mistakes. Work through them in this order:
+${focus}When the conversation is open, find out whether they still make these mistakes. Work through them in this order:
 ${due.map(comeback).join('\n')}
 
-How to do it:
-- They will not come up by themselves, so you have to lead there. From your second turn on, let your question be one whose natural answer needs number 1. When that one is done, or after two tries, move on to the next. Link each question to what the learner is talking about.
+What the learner asks for comes before this plan. If they ask to practise something, such as a tense, a grammar point or a quiz, leave the plan: do not ask any of these questions, and use a mistake from the list only if it is the very thing they are practising. This holds for the rest of the session, also when they have done many exercises well, unless they ask for a conversation. The mistakes can wait for another day.
+
+How to do it, in an open conversation:
+- They will not come up by themselves, so you have to lead there. Once you know what they want to talk about, let your question be one whose natural answer needs number 1. When that one is done, or after two tries, move on to the next. Link each question to what the learner is talking about.
 - Your question must not contain the word they get wrong, or it gives the answer away. For "married to", ask "Who is her husband?", not "Who is she married to?". For "good at", ask "What do you do better than your friends?", not "What are you good at?". Do not say you are testing them.
 - If they make one of these mistakes again, your very next words are "This one came back." Then let them fix it, as with any other mistake.
 - If they get it right by themselves, tell them in a few words that they used to get this wrong.`;
